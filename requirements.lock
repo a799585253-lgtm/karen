@@ -1,0 +1,31 @@
+# 依赖锁
+
+本工程**只使用 Python 标准库**，没有第三方包。这不是省略，是当前范围的决定：
+P1 需要的是存储、哈希、文件 I/O 和终端交互，第三方依赖只会扩大供应链面。
+
+```
+python_requires = >=3.11
+tested_on      = CPython 3.14.7 (linux x86_64)
+third_party    = none
+```
+
+标准库模块（全部在解释器内，不需安装）：
+
+```
+sqlite3  hashlib  json  os  sys  time  uuid  argparse  shutil  tempfile  socket
+```
+
+## 为什么不用 sqlite3 的第三方包装
+
+`store.py` 直接持有一个 `sqlite3.Connection`，`isolation_level=None`，事务用显式
+`BEGIN IMMEDIATE`。ORM 会隐藏"这条语句在不在事务里"这件事，而这个工程里
+事务边界本身就是被验证的对象（预算预留与事件必须在同一事务）。
+
+## 复现
+
+```bash
+python3 -V                      # 期望 >= 3.11
+PYTHONPATH=src python3 tests/test_suite.py
+```
+
+不需要 `pip install`。若将来引入依赖，此文件必须改为带哈希的 `pip freeze` 输出。

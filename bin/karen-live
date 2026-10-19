@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# 用本机已有的凭据启动凯伦，不把密钥写进命令行、日志或回复。
+#
+# 凭据来源（默认）：~/.hermes/.env 里的 WB2API_KEY，也就是 Hermes 当前
+# workbuddy 提供方（http://127.0.0.1:7863/v1）用的那一把。只读取这一个键，
+# 不扫描其他应用。
+#
+#   bin/karen-live open --display      展示模式（单轮）
+#   bin/karen-live open                完整模式
+#
+# 覆盖：KAREN_KEY_FILE / KAREN_KEY_NAME，或直接预先 export KAREN_MODEL_API_KEY。
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+key_file="${KAREN_KEY_FILE:-$HOME/.hermes/.env}"
+key_name="${KAREN_KEY_NAME:-WB2API_KEY}"
+
+if [ -z "${KAREN_MODEL_API_KEY:-}" ]; then
+  if [ ! -r "$key_file" ]; then
+    echo "找不到凭据文件：$key_file" >&2
+    exit 1
+  fi
+  value="$(grep -m1 "^${key_name}=" "$key_file" | cut -d= -f2- || true)"
+  if [ -z "$value" ]; then
+    echo "凭据文件里没有 $key_name" >&2
+    exit 1
+  fi
+  export KAREN_MODEL_API_KEY="$value"
+  unset value
+fi
+
+exec "$here/bin/karen" "$@"

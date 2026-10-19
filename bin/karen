@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Daily entry point. One fixed instance, no temporary demo directories.
+#
+#   bin/karen start          create (once) and show her current state
+#   bin/karen talk "你好"    talk to her, same instance every time
+#   bin/karen day            let her live a few steps (offline, costs nothing)
+#   bin/karen day --live     same, but she thinks with the model (needs budget)
+#   bin/karen pause|resume   stop and restart her autonomy
+#   bin/karen balance        the machine-wide budget ledger
+#
+# State lives in $KAREN_HOME (default ~/.local/share/karen/instance).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="$here/src${PYTHONPATH:+:$PYTHONPATH}"
+export KAREN_HOME="${KAREN_HOME:-$HOME/.local/share/karen/instance}"
+cfg="$here/config/model.local.json"
+
+sub="${1:-status}"
+shift || true
+
+case "$sub" in
+  start)
+    python3 -m karen.cli init --state "$KAREN_HOME" >/dev/null 2>&1 || true
+    python3 -m karen.cli status --state "$KAREN_HOME" "$@"
+    ;;
+  talk)
+    python3 -m karen.cli talk --state "$KAREN_HOME" --model-config "$cfg" "$@"
+    ;;
+  day)
+    # Filter --live with an explicit array. Substituting it out of "$@" leaves
+    # an empty argument behind, which argparse then rejects.
+    args=()
+    live=0
+    for a in "$@"; do
+      if [ "$a" = "--live" ]; then
+        live=1
+      else
+        args+=("$a")
+      fi
+    done
+    if [ "$live" = "1" ]; then
+      python3 -m karen.cli day --state "$KAREN_HOME" --model-config "$cfg" \
+        ${args[@]+"${args[@]}"}
+    else
+      python3 -m karen.cli day --state "$KAREN_HOME" --offline \
+        ${args[@]+"${args[@]}"}
+    fi
+    ;;
+  open)
+    exec python3 -m karen.web --state "$KAREN_HOME" "$@"
+    ;;
+  wire)
+    # One fixed synthetic prompt; see tools/wire_check.py.
+    exec python3 "$here/tools/wire_check.py" --state "${KAREN_HOME}" "$@"
+    ;;
+  balance)
+    python3 -m karen.cli budget --state "$KAREN_HOME" "$@"
+    ;;
+  pause|resume|status|stop|why|settings)
+    python3 -m karen.cli "$sub" --state "$KAREN_HOME" "$@"
+    ;;
+  *)
+    python3 -m karen.cli "$sub" --state "$KAREN_HOME" "$@"
+    ;;
+esac

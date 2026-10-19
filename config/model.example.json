@@ -1,0 +1,16 @@
+{
+  "base_url": "https://api.deepseek.com/v1",
+  "model": "REPLACE_WITH_ID_FROM_PROBE",
+  "api_key_env": "KAREN_MODEL_API_KEY",
+  "pricing": {
+    "in_cny_per_mtok": null,
+    "out_cny_per_mtok": null,
+    "source": "REPLACE: where and when you read this price"
+  },
+  "limits": {
+    "max_attempts": 20,
+    "total_cny": 5.0,
+    "max_in_tokens": 4000,
+    "max_out_tokens": 1024
+  }
+}

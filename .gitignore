@@ -1,0 +1,35 @@
+# 本机真实配置与凭据：永不进仓库
+config/model.local.json
+*.local.json
+.env
+.env.*
+*.pem
+*.key
+
+# 运行时产物
+*.db
+*.db-journal
+*.db-wal
+*.sqlite3
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+
+# 测试与工具输出（每次运行都会变，且含本机路径）
+tests/*_results.json
+tests/results.json
+docs/evidence/state-export.json
+docs/evidence/audit.json
+docs/evidence/*报告*.md
+docs/evidence/session*.txt
+docs/evidence/live-session.txt
+docs/evidence/demo.txt
+docs/evidence/manifest.json
+docs/evidence/budget.txt
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
