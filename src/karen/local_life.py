@@ -33,7 +33,7 @@ class LocalChat:
         turns = payload.recent_turns(self.rt.store, 6)
         hist = "\n".join(f"{'用户' if t['role'] == 'user' else '凯伦'}：{t['text']}"
                          for t in turns)
-        ctx = self.wiki.context(text, k=2, max_chars=400)
+        ctx = self.wiki.context(text, k=2, max_chars=400) if self.wiki else ""
         acts = payload.activity_digest(self.rt.store, 3)
         rules = self._active_rules()
         state = resident.digest_text(resident.snapshot(self.rt.store, self.projects))
@@ -229,12 +229,12 @@ class LocalChat:
 
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
-        if re.search(r"(很棒|真棒|厉害|做得好|谢谢|喜欢你|真不错|不错)", text):
+        praise = re.search(r"(很棒|真棒|厉害|做得好|谢谢|喜欢你|真不错|不错)", text)
+        negated = re.search(r"(不棒|不厉害|不怎么样|没帮上|不用谢|不是很好|不满意)", text)
+        if praise and not negated:
             fb = resident.note_feedback(self.rt.store, "praise", text, uid)
         elif re.search(r"(很烂|垃圾|没用|讨厌你|太差了|失望)", text):
             fb = resident.note_feedback(self.rt.store, "criticism", text, uid)
-        if fb and fb.get("recorded"):
-            u["intent"] = "chat"          # 夸奖/批评只记账，不顺手开工
 
         if u["intent"] == "work":
             target = u.get("target") or None
@@ -286,25 +286,27 @@ class LocalChat:
 
     # ------------------------------------------------------------ choose
     def _state_text(self) -> str:
+        """真实字段：object_id + affect + relationship + 最近动作，不编 mood。"""
         arr = will.arrangement(self.rt.store)
         bits = []
         for a in arr.get("interests", [])[:3]:
-            bits.append(f"{a.get('state')}：{a.get('object')}")
+            bits.append(f"{a.get('state')}：{a.get('object_id')}"
+                        f"（权重 {float(a.get('weight') or 0):.2f}）")
         for c in arr.get("commitments", [])[:3]:
-            bits.append(f"答应过：{c.get('object')}")
-        mood = arr.get("mood") or ""
-        if mood:
-            bits.append(f"情绪：{mood}")
+            bits.append(f"答应过：{c.get('text')}")
+        aff = resident.snapshot(self.rt.store, self.projects)["affect"]
+        bits.append(f"效价 {aff['valence']:+.2f}，可控 {aff['control']:.2f}，"
+                    f"不确定 {aff['uncertainty']:.2f}，关系 {aff['relation']:.2f}")
         acts = payload.activity_digest(self.rt.store, 2)
         if acts:
             bits.append("刚做过：" + "；".join(a[:24] for a in acts))
         return ("；".join(bits) or "她手上没有明确的事，房间里也没什么变化。") + "。"
 
     def choose(self, cands: list[dict]) -> dict:
-        """候选 → 个人状态 + Laya choice 信号 → 内核裁决。
+        """候选 → 真实状态 + Laya 信号 → 内核打分。
 
-        Laya 的 noul 在本机实测对命题不敏感（真命题与"在月球上散步"都给 0.1449），
-        所以这里只用 choice 的相对概率，且把 wait 作为一个正常选项。
+        Laya 只是信号之一（权重 0.45）；兴趣、可行性、机会成本都由内核算，
+        所以同一候选在不同安排下会得到不同结论，并且每一项都落库可查。
         """
         if self.projects and self.projects.list(status="running"):
             return {"chosen": None, "reason": "已有进行中的项目", "scores": []}
@@ -327,27 +329,55 @@ class LocalChat:
             except Exception as e:                   # noqa: BLE001
                 signal = f"error:{type(e).__name__}"
 
-        # 内核规则：先看 wait，再看领先幅度；信号弱时按真实缺口顺序。
-        by_title = {c["title"]: c for c in cands}
-        top = max(probs.items(), key=lambda kv: kv[1]) if probs else (None, 0.0)
-        second = sorted(probs.values(), reverse=True)[1] if len(probs) > 1 else 0.0
-        if top[0] == "wait" or (top[0] and top[1] < 0.5) or (top[1] - second) < 0.15:
-            if top[0] == "wait" and top[1] >= 0.5:
-                reason = f"Laya 认为先等待（{top[1]:.2f}）"
-                chosen = None
-            else:
-                chosen = cands[0]
-                reason = (f"信号不足（top={top[0]}:{top[1]:.2f}，margin={top[1]-second:.2f}），"
-                          f"按真实缺口顺序选第一个")
+        snap = resident.snapshot(self.rt.store, self.projects)
+        ints = snap["interests"]
+        relations = snap["affect"]["relation"]
+        scan = self.rt.workspace.public_walk(".", max_files=5)
+        has_material = bool(scan["files"])
+        running_cost = 0.0
+
+        scored = []
+        for c in cands[:3]:
+            laya_p = float(probs.get(c["title"], 0.0))
+            text = (c["title"] + " " + (c.get("why") or "")).lower()
+            match = 0.0
+            for i in ints:
+                key = (i["object"] or "").lower()
+                if not key:
+                    continue
+                kws = [w for w in ("索引", "资料", "去重", "整理", "检索") if w in key]
+                if key in text or (kws and any(w in text for w in kws)):
+                    match = max(match, float(i["weight"]))
+            feasible = 1.0 if has_material else 0.2
+            if "去重" in c["title"]:
+                feasible = 1.0 if any(f["path"].endswith((".md", ".txt")) for f in scan["files"]) else 0.1
+            score = 0.45 * laya_p + 0.30 * match + 0.15 * feasible + 0.10 * (1 - running_cost)
+            scored.append({"title": c["title"], "laya_p": round(laya_p, 3),
+                           "interest": round(match, 2), "feasible": feasible,
+                           "score": round(score, 3), "cand": c})
+        scored.sort(key=lambda s: -s["score"])
+        best = scored[0]
+        wait_p = float(probs.get("wait", 0.0))
+        # Laya 说等，但内核证据足够（兴趣+可行）时可以开始；仍记录它倾向等待。
+        if best["score"] < 0.42:
+            chosen = None
+            reason = (f"证据不足：最高分 {best['score']:.2f}"
+                      f"（Laya {best['laya_p']:.2f}，兴趣 {best['interest']:.2f}，"
+                      f"可行 {best['feasible']:.2f}），先等")
         else:
-            chosen = by_title.get(top[0]) or cands[0]
-            reason = f"Laya 选择 {top[0]}（{top[1]:.2f}）"
+            chosen = best["cand"]
+            reason = (f"内核选择：{best['title']}（score {best['score']:.2f}；"
+                      f"Laya {best['laya_p']:.2f}，兴趣 {best['interest']:.2f}，"
+                      f"可行 {best['feasible']:.2f}）"
+                      + (f"；Laya 倾向等待 {wait_p:.2f}，但材料与兴趣支持开工" if wait_p >= 0.5 else ""))
         self.rt.store.append("notice", "karen", "self_report",
                              {"kind": "choose",
                               "chosen": chosen["title"] if chosen else None,
-                              "signal": signal,
-                              "probs": {k: round(v, 3) for k, v in probs.items()},
-                              "basis": reason, "state": state[:120]},
+                              "signal": signal, "probs": {k: round(v, 3) for k, v in probs.items()},
+                              "scores": [{k: s[k] for k in ("title", "laya_p", "interest",
+                                                             "feasible", "score")} for s in scored],
+                              "basis": reason, "state": state[:160]},
                              episode="life")
         return {"chosen": chosen, "reason": reason, "signal": signal,
-                "scores": [{"title": k, "p": round(v, 3)} for k, v in probs.items()]}
+                "scores": [{k: s[k] for k in ("title", "laya_p", "interest",
+                                               "feasible", "score")} for s in scored]}

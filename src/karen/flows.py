@@ -47,7 +47,8 @@ def _exec(rt, step: dict) -> dict:
     if tool == "workspace.list":
         return {"entries": rt.workspace.execute("list", ".").get("entries", [])}
     if tool == "text.index":
-        scan = rt.workspace.public_walk(".", want_text=True, max_files=200,
+        root = args.get("root") or "."
+        scan = rt.workspace.public_walk(root, want_text=True, max_files=200,
                                         max_bytes=1024 * 1024)
         # 自己的旧产物不再当索引材料，避免递归制造忙碌。
         scan["files"] = [f for f in scan["files"]

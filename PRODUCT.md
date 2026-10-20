@@ -89,7 +89,7 @@
 - 项目阶段 idea→prototype→verified，`sources` 记录材料与版本，`result.receipts` 保存每步
   真实输出；界面可按项目展开工件预览（只读、500 字）。
 
-## 0.1002：居民闭环与常驻
+## 0.1001：居民闭环与常驻
 
 - 交谈读取同一份真实状态：`resident.snapshot/digest` 从 affect、interests、projects、
   choose 记录、relationship 生成摘要，写进每轮提示；不再"一律不确定"。

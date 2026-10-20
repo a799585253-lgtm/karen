@@ -143,7 +143,23 @@ class Hub:
                     for r in due:
                         self._advance_project(json.loads(r["payload"]))
                         self.sched.mark(r["id"])
-                except Exception:                    # noqa: BLE001
+                    if not self.rt.paused and getattr(self, "activity_on", True):
+                        try:
+                            self._last_discovery = self._discover()
+                        except Exception as e:            # noqa: BLE001
+                            import traceback as _tb
+                            self._last_discovery = {"error": f"{type(e).__name__}: {e}"}
+                            try:
+                                open(os.path.join(self.state_dir, "discovery-error.txt"), "a",
+                                     encoding="utf-8").write(_tb.format_exc() + "\n")
+                            except Exception:                 # noqa: BLE001
+                                pass
+                except Exception as e:                    # noqa: BLE001
+                    try:
+                        open(os.path.join(self.state_dir, "discovery-error.txt"), "a",
+                             encoding="utf-8").write("outer:" + __import__("traceback").format_exc() + "\n")
+                    except Exception:                     # noqa: BLE001
+                        pass
                     pass
             if self.live and not self.local:
                 from .talk import Talker
@@ -185,6 +201,55 @@ class Hub:
         return box.get("ok")
 
     # ------------------------------------------------------------ local mode
+    def _fingerprint(self) -> str:
+        import hashlib
+        scan = self.rt.workspace.public_walk(".", max_files=100, max_bytes=2 * 1024 * 1024)
+        items = sorted((f["path"], f["bytes"]) for f in scan["files"]
+                       if not (f["path"].startswith("notes/index-")
+                               or f["path"].startswith("notes/dedupe-")))
+        fb = self.rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE json_extract(payload,'$.kind')='feedback'"
+        ).fetchone()["c"]
+        raw = json.dumps({"files": items, "feedback": fb}, ensure_ascii=False)
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+    def _discover(self) -> dict:
+        """材料/反馈一变才重新提案；同一版本不重复立项，也不发心跳式调用。"""
+        import json as _json
+        path = os.path.join(self.state_dir, "discovery.json")
+        try:
+            seen = _json.load(open(path, encoding="utf-8"))
+        except Exception:                            # noqa: BLE001
+            seen = {}
+        fp = self._fingerprint()
+        if seen.get("fingerprint") == fp:
+            return {"skipped": "unchanged", "fingerprint": fp}
+        if self.projects.list(status="running"):
+            return {"skipped": "running", "fingerprint": fp}
+
+        cands = self.projects.propose()
+        scan = self.rt.workspace.public_walk(".", max_files=8, max_bytes=512 * 1024)
+        material = [f for f in scan["files"]
+                    if not (f["path"].startswith("notes/index-")
+                            or f["path"].startswith("notes/dedupe-"))]
+        if material:
+            cands.append({"title": "用新资料更新索引", "why": "公开资料发生变化",
+                          "origin": "self"})
+        if not cands:
+            _json.dump({"fingerprint": fp}, open(path, "w", encoding="utf-8"))
+            return {"proposed": 0, "fingerprint": fp}
+        pick = self.local_chat.choose(cands)
+        if not pick["chosen"]:
+            _json.dump({"fingerprint": fp, "waited": pick["reason"]},
+                       open(path, "w", encoding="utf-8"))
+            return {"waited": pick["reason"], "fingerprint": fp, "scores": pick["scores"]}
+        res = self._advance_project({"action": "propose", "title": pick["chosen"]["title"],
+                                     "origin": pick["chosen"].get("origin", "self")})
+        _json.dump({"fingerprint": fp, "created": res.get("created"),
+                    "reason": pick["reason"]}, open(path, "w", encoding="utf-8"))
+        return {"created": res.get("created"), "reason": pick["reason"],
+                "fingerprint": fp, "scores": pick["scores"]}
+
     def _preview(self, artifact: str | None) -> str:
         """受限预览：只读 workspace 公开文件，最多 500 字。"""
         if not artifact:
@@ -220,6 +285,7 @@ class Hub:
             if self.projects.list(status="running"):
                 return {"skipped": "已有进行中的项目"}
             title = (payload.get("title") or "").strip()
+            origin_hint = payload.get("origin") or ("user_request" if title else "self")
             cands = self.projects.propose()
             if title:
                 if not any(k in title for k in ("索引", "整理", "去重", "资料")):
@@ -229,8 +295,8 @@ class Hub:
                                    target="notes", cost_units=0)
                 if d["verdict"] != "accept":
                     return {"verdict": d["verdict"], "reason": d["reason"]}
-                cand = {"title": title, "why": "用户提出，内核已接受",
-                        "origin": "user_request"}
+                cand = {"title": title, "why": "用户提出，内核已接受" if origin_hint == "user_request"
+                        else "材料变化触发", "origin": origin_hint}
             elif not cands:
                 return {"proposed": 0}
             else:
@@ -252,6 +318,8 @@ class Hub:
             else:
                 plan = {"capability": "index", "args": {}, "reason": "从真实缺口建索引"}
             cap = plan.get("capability")
+            if cap not in ("index", "dedupe") and origin_hint == "self":
+                cap = "index"          # 自选候选默认建索引；用户标题仍须落在支持范围
             if cap not in ("index", "dedupe"):
                 return {"unsupported": plan.get("reason") or f"项目不支持 {cap}"}
             if cap == "dedupe" and not plan.get("args", {}).get("path"):
@@ -293,11 +361,12 @@ class Hub:
         if res.get("partial"):
             self.sched.add("project.advance", time.time() + 2,
                            {"action": "continue", "id": pid})
-        elif not res["ok"] and self.projects.get(pid)["status"] == "running":
+        elif not res.get("ok") and (self.projects.get(pid) or {}).get("status") == "running":
             self.sched.add("project.advance", time.time() + 30,
                            {"action": "continue", "id": pid})
-        return {"advanced": pid, "ok": res["ok"], "status": res["status"],
-                "done": res.get("done"), "pending": res.get("pending")}
+        return {"advanced": pid, "ok": res.get("ok"), "status": res.get("status"),
+                "done": res.get("done"), "pending": res.get("pending"),
+                "error": res.get("error")}
 
     # ------------------------------------------------------------ actions
     def say(self, text: str) -> dict:
@@ -382,6 +451,10 @@ class Hub:
             # 全局暂停 / 关掉自主活动时，排程一步都不许跑（队列保留）。
             if rt.paused or not self.activity_on:
                 return
+            try:
+                self._last_discovery = self._discover()   # 材料/反馈变化才提案
+            except Exception as e:                        # noqa: BLE001
+                self._last_discovery = {"error": f"{type(e).__name__}: {e}"}
             try:
                 self.sched.run_due({"project.advance": self._advance_project})
             except Exception:                        # noqa: BLE001
@@ -493,16 +566,21 @@ class Hub:
         projects = []
         pdir = os.path.join(self.state_dir, "projects")
         if os.path.isdir(pdir):
-            for f in sorted(os.listdir(pdir))[-4:]:
+            rows = []
+            for f in os.listdir(pdir):
                 if not f.endswith(".json"):
                     continue
                 try:
                     p = json.load(open(os.path.join(pdir, f), encoding="utf-8"))
                 except Exception:            # noqa: BLE001
                     continue
+                rows.append(p)
+            rows.sort(key=lambda p: p.get("created_at") or 0)
+            for p in rows[-4:]:
                 projects.append({"id": p.get("id"), "title": p.get("title"),
                                  "status": p.get("status"), "stage": p.get("stage"),
                                  "origin": p.get("origin"),
+                                 "created_at": p.get("created_at"),
                                  "artifact": p.get("artifact"),
                                  "artifact_preview": self._preview(p.get("artifact"))})
         return {"mode": {"live": self.live, "model": (self.cfg or {}).get("model"),
@@ -515,7 +593,7 @@ class Hub:
                 "activity_on": self.activity_on, "interval": self.interval,
                 "budget": b, "activity": activity,
                 "interests": interests, "projects": projects,
-                "state_digest": digest,
+                "state_digest": digest, "discovery": getattr(self, "_last_discovery", None),
                 "messages": list(reversed(messages)), "counts": counts}
 
 

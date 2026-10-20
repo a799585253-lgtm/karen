@@ -38,7 +38,7 @@
 配置：`unsloth_sft.yaml`
 
 ```bash
-# 需要 CUDA 与 unsloth（本轮未安装、未训练）
+# 依赖已装在 ~/.local/share/karen/pyenv-train（Unsloth 2026.10.7 / torch 2.14.1+cu130）
 python tools/to_trajectory.py --state ~/.local/share/karen/instance \
   --out training/data/train.jsonl --include-synthetic
 python tools/train_gen.py --check
@@ -53,23 +53,25 @@ python tools/train_gen.py --base Qwen/Qwen2.5-7B-Instruct --steps 20
 配置：`laya_finetune.yaml`
 
 ```bash
-# 需要 laya 运行时（本机已装到独立 venv，未训练）
+# 需要 laya 运行时（独立 venv 已装；官方训练需上游仓库脚本，见文末缺口）
 python tools/laya_train.py --fit        # 温度校准（可跑）
 python tools/laya_head.py --fit         # 冻结编码器 + 线性头（可跑）
 ```
 
-`tools/laya_train.py` 只做温度校准，`tools/laya_head.py` 做线性头；官方 RL 微调仍需 GPU 与上游脚本，
+`tools/laya_train.py` 只做温度校准，`tools/laya_head.py` 做线性头；pip 版 laya 只暴露 fit_temperatures/fit_binning/fit_temperature_map/fit_abstention_thresholds，没有决策头训练入口；官方 RL 微调需要上游仓库的训练脚本，
 本轮只固定了数据契约与超参。**没有训练，也没有校准结果。**
 
 ## 情景集
 
-`training/scenarios.jsonl` 共 10 条，覆盖：忙时协商 / 空闲接受 / 临时与长期约定 /
+`training/scenarios.jsonl` 共 30 条（24 组），覆盖：忙时协商 / 空闲接受 / 临时与长期约定 /
 历史断言的支持与反驳 / 指代 / 无事可做时等待 / 额度为零 / 私人内容不外发。
 每条都标注期望行为，可直接跑 `python tools/eval_scenarios.py`（已实现）做自动判定。
 
 ## 没做的事
 
-- 没有下载训练依赖（unsloth / peft / trl），没有启动任何训练。
+- 已完成：0.5B 两步（loss 5.40）与 3B 两步（loss 6.37）的保存→重载→生成 smoke；
+- 7B 在两条装载路径上 OOM（Unsloth 装载检查 / HF+PEFT 6.62GiB 已用），未训练；
+- 未做：Laya 决策头官方微调（上游脚本缺失），未替换锁定权重。
 - 没有产出候选权重，没有替换在用模型。
 - 云端蒸馏与 Agent Lightning 只留了数据格式兼容（`source` / `receipts` 字段），没有接入。
 - 训练数据的隐私过滤依赖 `tools/to_trajectory.py` 的规则：私人事件（`private: true`

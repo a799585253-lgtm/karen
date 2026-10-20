@@ -102,30 +102,57 @@ def digest_text(snap: dict) -> str:
 
 
 def note_feedback(store, kind: str, text: str, message_id: int) -> dict:
-    """夸奖/批评各记一次；同一消息 id 不会重复计入。"""
+    """在现有状态上做有界更新，不重置其它维度。
+
+    affect.relation 是短时语气，relationship.trust 是慢变量，两者分开记账。
+    同一消息 id 只记一次。
+    """
     key = FEEDBACK_PREFIX + str(message_id)
     prior = store.conn.execute(
         "SELECT id FROM events WHERE kind='notice' AND json_extract(payload,'$.tag')=?",
         (key,)).fetchone()
     if prior:
         return {"recorded": False, "reason": "already"}
+
     sign = 1 if kind == "praise" else -1
     now = time.time()
+    before = selfstate.latest_affect(store)
+    delta = {"valence": 0.08 * sign, "arousal": 0.03 * sign,
+             "relation": 0.03 * sign,
+             "uncertainty": 0.02 if sign < 0 else -0.01}
+    if sign < 0:
+        delta["control"] = -0.02
+    after = {k: float(before.get(k, 0)) for k in
+             ("valence", "arousal", "control", "uncertainty", "relation")}
+    for k, d in delta.items():
+        lo, hi = (0.0, 1.0) if k in ("relation", "control", "uncertainty") else (-1.0, 1.0)
+        after[k] = max(lo, min(hi, after[k] + d))
+
+    store.conn.execute(
+        "INSERT INTO affect(at, valence, arousal, control, uncertainty, relation, basis)"
+        " VALUES(?,?,?,?,?,?,?)",
+        (now, after["valence"], after["arousal"], after["control"],
+         after["uncertainty"], after["relation"],
+         json.dumps({"source": kind, "message_id": message_id,
+                     "before": {k: round(v, 3) for k, v in before.items()
+                                if isinstance(v, (int, float))},
+                     "delta": delta}, ensure_ascii=False)))
+
+    trust_delta = 0.02 * sign
     if _has(store, "relationship"):
         row = store.conn.execute("SELECT trust FROM relationship WHERE person='user'").fetchone()
         trust = float(row["trust"]) if row else 0.5
-        trust = max(0.0, min(1.0, trust + 0.02 * sign))
+        trust = max(0.0, min(1.0, trust + trust_delta))
         store.conn.execute(
             "INSERT INTO relationship(person, trust, shared, note, updated_at)"
             " VALUES('user',?,?,'',?) ON CONFLICT(person) DO UPDATE SET trust=?,"
             " shared=shared+1, updated_at=?", (trust, 1, now, trust, now))
-    store.conn.execute(
-        "INSERT INTO affect(at, valence, arousal, control, uncertainty, relation, basis)"
-        " VALUES(?,?,?,?,?,?,?)",
-        (now, 0.10 * sign, 0.05, 0.55, 0.3,
-         0.5 + 0.05 * sign, json.dumps({"source": kind, "message_id": message_id})))
     store.append("notice", "karen", "self_report",
                  {"kind": "feedback", "tag": key, "polarity": kind,
                   "text": f"收到{'夸奖' if sign > 0 else '批评'}：{text[:40]}",
-                  "score": round(0.10 * sign, 3)}, episode="talk")
-    return {"recorded": True, "polarity": kind, "delta_valence": round(0.10 * sign, 3)}
+                  "delta": delta, "relation_before": round(float(before.get("relation", 0.5)), 3)},
+                 episode="talk")
+    return {"recorded": True, "polarity": kind,
+            "delta_valence": delta["valence"],
+            "relation": round(after["relation"], 3),
+            "trust_delta": trust_delta}
