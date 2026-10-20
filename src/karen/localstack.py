@@ -54,8 +54,55 @@ def load_manifest(path: str | None = None) -> dict:
     return m
 
 
-def verify(manifest: dict, *, check_hash: bool = False) -> dict:
-    """核对清单与磁盘。hash 校验很贵（几个 GB），默认只查存在与大小。"""
+def _cache_path() -> str:
+    d = os.path.expanduser("~/.local/share/karen")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "model-hashes.json")
+
+
+def cached_sha256(path: str) -> str:
+    """按 (size, mtime) 缓存 sha256：同大小替换也会因 mtime 变化而重算。"""
+    st = os.stat(path)
+    key = f"{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}"
+    try:
+        cache = json.load(open(_cache_path(), encoding="utf-8"))
+    except Exception:                                # noqa: BLE001
+        cache = {}
+    if cache.get(key):
+        return cache[key]
+    h = sha256_file(path)
+    cache[key] = h
+    try:
+        json.dump(cache, open(_cache_path(), "w", encoding="utf-8"))
+    except Exception:                                # noqa: BLE001
+        pass
+    return h
+
+
+def _check_runtime(rt: dict, problems: list[str]) -> None:
+    bin_ = rt.get("binary", "")
+    if not os.path.exists(bin_):
+        problems.append("缺少 llama.cpp 运行时")
+        return
+    want = (rt.get("version") or "").strip()
+    if not want:
+        problems.append("清单没有运行时版本")
+        return
+    try:
+        out = subprocess.run([bin_, "--version"], capture_output=True, text=True,
+                             timeout=20,
+                             env={**os.environ,
+                                  "LD_LIBRARY_PATH": rt.get("lib_dir", os.path.dirname(bin_))})
+        got = (out.stdout + out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else ""
+    except Exception as e:                           # noqa: BLE001
+        problems.append(f"运行时版本读不到：{type(e).__name__}")
+        return
+    if want.split()[0] not in got and want not in got:
+        problems.append(f"运行时版本不符：清单 {want} / 实际 {got[:60]}")
+
+
+def verify(manifest: dict, *, check_hash: bool = True) -> dict:
+    """核对清单与磁盘。默认查哈希（有 mtime 缓存，第二次起很快）。"""
     problems: list[str] = []
     gen = manifest["generation"]
     for f in gen.get("files", []):
@@ -66,15 +113,28 @@ def verify(manifest: dict, *, check_hash: bool = False) -> dict:
         size = os.path.getsize(path)
         if f.get("size") and size != f["size"]:
             problems.append(f"{os.path.basename(path)} 大小不符：{size} != {f['size']}")
+            continue
         if check_hash and f.get("sha256"):
-            if sha256_file(path) != f["sha256"]:
+            if cached_sha256(path) != f["sha256"]:
                 problems.append(f"{os.path.basename(path)} sha256 不符")
-    rt = manifest["runtime"]
-    if not os.path.exists(rt["binary"]):
-        problems.append("缺少 llama.cpp 运行时")
+    _check_runtime(manifest["runtime"], problems)
+
     dec = manifest["decision"]
     if not os.path.exists(dec.get("python", "")):
         problems.append("缺少 Laya 运行环境（venv python）")
+    ddir = dec.get("local_dir", "")
+    if not os.path.isdir(ddir):
+        problems.append("缺少 Laya 本地权重目录")
+    for f in dec.get("files", []):
+        path = f.get("path") or ""
+        if not path or not os.path.exists(path):
+            problems.append(f"缺少 Laya 权重 {os.path.basename(path)}")
+            continue
+        if f.get("size") and os.path.getsize(path) != f["size"]:
+            problems.append(f"{os.path.basename(path)} 大小不符")
+            continue
+        if check_hash and f.get("sha256") and cached_sha256(path) != f["sha256"]:
+            problems.append(f"{os.path.basename(path)} sha256 不符")
     return {"ok": not problems, "problems": problems}
 
 
@@ -83,6 +143,7 @@ class LocalGen:
 
     def __init__(self, manifest: dict, *, port: int = 8731, ngl: int | None = None,
                  ctx: int | None = None):
+        self.manifest = manifest
         self.m = manifest["generation"]
         self.rt = manifest["runtime"]
         self.templates = manifest["templates"]
@@ -97,6 +158,9 @@ class LocalGen:
     def start(self, timeout: float = 120.0) -> dict:
         if self.proc and self.proc.poll() is None:
             return {"started": True, "pid": self.proc.pid}
+        v = verify(self.manifest, check_hash=True)     # 加载前必须过哈希
+        if not v["ok"]:
+            raise LocalUnavailable("模型清单校验失败：" + "；".join(v["problems"]))
         first = self.m["files"][0]["path"]
         os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
         log = open(self.log_path, "ab")
@@ -179,6 +243,9 @@ class Laya:
         self.bridge = os.path.join(os.path.dirname(os.path.dirname(
             os.path.dirname(os.path.abspath(__file__)))), "tools", "laya_bridge.py")
 
+    def _files(self) -> list[dict]:
+        return self.d.get("files") or []
+
     def available(self) -> tuple[bool, str]:
         if not os.path.exists(self.d.get("python", "")):
             return False, "Laya venv 不存在"
@@ -186,22 +253,24 @@ class Laya:
             return False, "缺少 laya_bridge.py"
         try:
             out = subprocess.run([self.d["python"], self.bridge, "--probe"],
-                                 capture_output=True, text=True, timeout=60)
+                                 input=json.dumps({"files": self._files()}),
+                                 capture_output=True, text=True, timeout=180)
             obj = json.loads(out.stdout or "{}")
-            return bool(obj.get("ok")), obj.get("reason", "")
+            if not obj.get("ok"):
+                probs = obj.get("problems") or []
+                return False, obj.get("reason") or ("权重校验失败：" + str(probs[:2]))
+            return True, ""
         except Exception as e:                    # noqa: BLE001
             return False, f"{type(e).__name__}"
 
-    def decide(self, state: str, question: dict, *, timeout: float = 30) -> dict:
-        """question: {"type":"choice","options":[...]} 或 {"type":"noul","proposition":"..."}"""
-        payload = json.dumps({"model": self.d["model"], "state": state,
+    def decide(self, state: str, question: dict, *, timeout: float = 60) -> dict:
+        """question: {"type":"choice","criteria":{...}} 或 {"type":"noul",...}。"""
+        payload = json.dumps({"local_dir": self.d.get("local_dir"),
+                              "files": self._files(), "state": state,
                               "question": question}, ensure_ascii=False)
-        env = {**os.environ}
-        if os.environ.get("KAREN_HF_ENDPOINT"):
-            env["HF_ENDPOINT"] = os.environ["KAREN_HF_ENDPOINT"]
         out = subprocess.run([self.d["python"], self.bridge],
                              input=payload, capture_output=True, text=True,
-                             timeout=timeout, env=env)
+                             timeout=timeout)
         try:
             obj = json.loads(out.stdout)
         except Exception:                         # noqa: BLE001

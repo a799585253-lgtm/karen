@@ -75,12 +75,19 @@ class Flow:
     def pending(self) -> int:
         return len([s for s in self.steps() if s.get("id") not in self.state["done"]])
 
-    def run(self) -> dict:
-        """跑到完或第一次失败。可重复调用（跳过已完成步骤）。"""
+    def run(self, max_steps: int | None = None) -> dict:
+        """跑到完或第一次失败；max_steps 可只走一步就停，状态留给下次继续。"""
+        ran = 0
         for step in self.steps():
             sid = step.get("id")
             if sid in self.state["done"]:
                 continue
+            if max_steps is not None and ran >= max_steps:
+                self.state["status"] = "running"
+                self.save()
+                return {"ok": True, "partial": True, "done": list(self.state["done"]),
+                        "pending": self.pending()}
+            ran += 1
             try:
                 _check(step)
                 out = _exec(self.rt, step)

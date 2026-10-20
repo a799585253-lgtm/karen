@@ -80,7 +80,7 @@ class Projects:
         return p
 
     # ------------------------------------------------------------ advance
-    def advance(self, pid: str) -> dict:
+    def advance(self, pid: str, max_steps: int | None = None) -> dict:
         p = self.get(pid)
         if not p:
             raise KeyError(pid)
@@ -88,8 +88,12 @@ class Projects:
             return {"ok": False, "error": f"项目状态是 {p['status']}"}
         flow = flows.Flow(self.rt, {"id": f"{pid}-flow", "steps": p["steps"]},
                           p["flow_path"])
-        res = flow.run()
+        res = flow.run(max_steps=max_steps)
         p["history"].append({"at": time.time(), **res})
+        if res.get("partial"):
+            self.save(p)
+            return {"ok": True, "partial": True, "status": "running",
+                    "done": res["done"], "pending": res.get("pending")}
         if res["ok"]:
             p["status"] = "done"
             art = p.get("artifact")

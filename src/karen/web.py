@@ -211,6 +211,8 @@ class Hub:
                 return {"proposed": 0}
             pick = self.local_chat.choose(cands)
             c = pick["chosen"]
+            if not c:
+                return {"waited": pick["reason"]}
             draft = self.gen.generate(
                 "你是凯伦。写一段 120 字以内的项目笔记，具体、不抒情、不提模型。",
                 f"项目：{c['title']}。理由：{c.get('why') or '自己的一个缺口'}",
@@ -228,11 +230,15 @@ class Hub:
         pid = payload.get("id")
         if not pid:
             return {"skipped": True}
-        res = self.projects.advance(pid)
-        if not res["ok"] and self.projects.get(pid)["status"] == "running":
+        res = self.projects.advance(pid, max_steps=1)
+        if res.get("partial"):
+            self.sched.add("project.advance", time.time() + 2,
+                           {"action": "continue", "id": pid})
+        elif not res["ok"] and self.projects.get(pid)["status"] == "running":
             self.sched.add("project.advance", time.time() + 30,
                            {"action": "continue", "id": pid})
-        return {"advanced": pid, "ok": res["ok"], "status": res["status"]}
+        return {"advanced": pid, "ok": res["ok"], "status": res["status"],
+                "done": res.get("done"), "pending": res.get("pending")}
 
     # ------------------------------------------------------------ actions
     def say(self, text: str) -> dict:

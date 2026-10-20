@@ -41,7 +41,8 @@
 # 需要 CUDA 与 unsloth（本轮未安装、未训练）
 python tools/to_trajectory.py --state ~/.local/share/karen/instance \
   --out training/data/train.jsonl --include-synthetic
-python -m unsloth train --config training/unsloth_sft.yaml
+python tools/train_gen.py --check
+python tools/train_gen.py --base Qwen/Qwen2.5-7B-Instruct --steps 20
 ```
 
 产出 `training/out/...gguf` 是**候选**，`auto_promote: false`，不会自动替换
@@ -53,17 +54,18 @@ python -m unsloth train --config training/unsloth_sft.yaml
 
 ```bash
 # 需要 laya 运行时（本机已装到独立 venv，未训练）
-~/.local/share/karen/pyenv-laya/bin/python tools/laya_train.py --config training/laya_finetune.yaml
+python tools/laya_train.py --fit        # 温度校准（可跑）
+python tools/laya_head.py --fit         # 冻结编码器 + 线性头（可跑）
 ```
 
-`tools/laya_train.py` 尚未实现：上游的微调入口需要在有 GPU 的机器上按官方脚本接入，
+`tools/laya_train.py` 只做温度校准，`tools/laya_head.py` 做线性头；官方 RL 微调仍需 GPU 与上游脚本，
 本轮只固定了数据契约与超参。**没有训练，也没有校准结果。**
 
 ## 情景集
 
 `training/scenarios.jsonl` 共 10 条，覆盖：忙时协商 / 空闲接受 / 临时与长期约定 /
 历史断言的支持与反驳 / 指代 / 无事可做时等待 / 额度为零 / 私人内容不外发。
-每条都标注期望行为，可直接跑 `python tools/eval_scenarios.py`（未实现）做自动判定。
+每条都标注期望行为，可直接跑 `python tools/eval_scenarios.py`（已实现）做自动判定。
 
 ## 没做的事
 

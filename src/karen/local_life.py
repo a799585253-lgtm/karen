@@ -129,35 +129,69 @@ class LocalChat:
                 "work": work, "seconds": r["seconds"], "local": True}
 
     # ------------------------------------------------------------ choose
-    def choose(self, cands: list[dict]) -> dict:
-        """候选 → 个人状态 + Laya 信号 → 内核决定。依据全部落库。"""
-        if not cands:
-            return {"chosen": None, "reason": "没有候选，等待"}
+    def _state_text(self) -> str:
         arr = will.arrangement(self.rt.store)
-        busy = [a for a in arr.get("interests", []) if a.get("state") == "maintained"]
-        scores = []
-        state_text = (f"她当前正在进行：{busy[0]['object']}。" if busy else "她手上没有在做的事。")
-        for c in cands:
-            p = None
-            if self.laya:
-                try:
-                    r = self.laya.decide(state_text, {
-                        "type": "noul",
-                        "proposition": f"现在适合开始「{c['title']}」这件事"})
-                    p = (r.get("answers", {}).get("decision", {}) or {}).get(
-                        "answer_confidence") or r.get("probability")
-                except Exception:                        # noqa: BLE001
-                    p = None
-            scores.append({"title": c["title"], "laya_p": p, "cand": c})
-        # 内核规则：有 Laya 概率就按它排；没有就按候选顺序（来自真实缺口）。
-        ranked = sorted(scores, key=lambda s: (s["laya_p"] is None, -(s["laya_p"] or 0)))
-        chosen = ranked[0]
-        basis = ("Laya 判断" if chosen["laya_p"] is not None else "真实缺口顺序") + \
-                (f"；她正在进行 {busy[0]['object']}" if busy else "")
+        bits = []
+        for a in arr.get("interests", [])[:3]:
+            bits.append(f"{a.get('state')}：{a.get('object')}")
+        for c in arr.get("commitments", [])[:3]:
+            bits.append(f"答应过：{c.get('object')}")
+        mood = arr.get("mood") or ""
+        if mood:
+            bits.append(f"情绪：{mood}")
+        acts = payload.activity_digest(self.rt.store, 2)
+        if acts:
+            bits.append("刚做过：" + "；".join(a[:24] for a in acts))
+        return ("；".join(bits) or "她手上没有明确的事，房间里也没什么变化。") + "。"
+
+    def choose(self, cands: list[dict]) -> dict:
+        """候选 → 个人状态 + Laya choice 信号 → 内核裁决。
+
+        Laya 的 noul 在本机实测对命题不敏感（真命题与"在月球上散步"都给 0.1449），
+        所以这里只用 choice 的相对概率，且把 wait 作为一个正常选项。
+        """
+        if self.projects and self.projects.list(status="running"):
+            return {"chosen": None, "reason": "已有进行中的项目", "scores": []}
+        if not cands:
+            return {"chosen": None, "reason": "没有候选，等待", "scores": []}
+
+        opts = {c["title"]: (c.get("why") or c["title"])[:60] for c in cands[:3]}
+        opts["wait"] = "现在什么都不做，等有明确需要再动手"
+        state = self._state_text()
+        probs, signal = {}, "unavailable"
+        if self.laya:
+            try:
+                r = self.laya.decide(state, {
+                    "type": "choice",
+                    "instructions": "她此刻最适合开始哪一件事？没有合适的就选 wait。",
+                    "criteria": opts})
+                probs = r.get("probabilities") or {}
+                if probs:
+                    signal = "choice"
+            except Exception as e:                   # noqa: BLE001
+                signal = f"error:{type(e).__name__}"
+
+        # 内核规则：先看 wait，再看领先幅度；信号弱时按真实缺口顺序。
+        by_title = {c["title"]: c for c in cands}
+        top = max(probs.items(), key=lambda kv: kv[1]) if probs else (None, 0.0)
+        second = sorted(probs.values(), reverse=True)[1] if len(probs) > 1 else 0.0
+        if top[0] == "wait" or (top[0] and top[1] < 0.5) or (top[1] - second) < 0.15:
+            if top[0] == "wait" and top[1] >= 0.5:
+                reason = f"Laya 认为先等待（{top[1]:.2f}）"
+                chosen = None
+            else:
+                chosen = cands[0]
+                reason = (f"信号不足（top={top[0]}:{top[1]:.2f}，margin={top[1]-second:.2f}），"
+                          f"按真实缺口顺序选第一个")
+        else:
+            chosen = by_title.get(top[0]) or cands[0]
+            reason = f"Laya 选择 {top[0]}（{top[1]:.2f}）"
         self.rt.store.append("notice", "karen", "self_report",
-                             {"kind": "choose", "chosen": chosen["title"],
-                              "scores": [{"title": s["title"], "p": s["laya_p"]}
-                                         for s in scores], "basis": basis},
+                             {"kind": "choose",
+                              "chosen": chosen["title"] if chosen else None,
+                              "signal": signal,
+                              "probs": {k: round(v, 3) for k, v in probs.items()},
+                              "basis": reason, "state": state[:120]},
                              episode="life")
-        return {"chosen": chosen["cand"], "basis": basis,
-                "scores": [{"title": s["title"], "p": s["laya_p"]} for s in scores]}
+        return {"chosen": chosen, "reason": reason, "signal": signal,
+                "scores": [{"title": k, "p": round(v, 3)} for k, v in probs.items()]}

@@ -26,7 +26,41 @@
   "subfolder": "multilingual",
   "license": "apache-2.0",
   "params": "322M",
-  "python": "/home/sadism/.local/share/karen/pyenv-laya/bin/python"
+  "python": "/home/sadism/.local/share/karen/pyenv-laya/bin/python",
+  "local_dir": "/home/sadism/.local/share/karen/models/laya-multilingual",
+  "revision": "7b928d828b7b0e022f929d9bd2e44165aa270148",
+  "files": [
+   {
+    "path": "/home/sadism/.local/share/karen/models/laya-multilingual/model.safetensors",
+    "rel": "model.safetensors",
+    "size": 643835514,
+    "sha256": "9d628fd971b700382ac6f65920a86f149777b2e748e0c955fb3b19695aa8f204"
+   },
+   {
+    "path": "/home/sadism/.local/share/karen/models/laya-multilingual/rl_agent_config.json",
+    "rel": "rl_agent_config.json",
+    "size": 472,
+    "sha256": "25061739243b617ad88d1219ba6f8a9c86c5881ca28df024fa2d9b3b2fcc30c6"
+   },
+   {
+    "path": "/home/sadism/.local/share/karen/models/laya-multilingual/tokenizer/tokenizer.json",
+    "rel": "tokenizer/tokenizer.json",
+    "size": 34363188,
+    "sha256": "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f"
+   },
+   {
+    "path": "/home/sadism/.local/share/karen/models/laya-multilingual/tokenizer/tokenizer_config.json",
+    "rel": "tokenizer/tokenizer_config.json",
+    "size": 524,
+    "sha256": "6c6b2d8e3c84ce0e671c129cd6b374b235d6f9863042a5836358d00a89bbb5a1"
+   },
+   {
+    "path": "/home/sadism/.local/share/karen/models/laya-multilingual/encoder/config.json",
+    "rel": "encoder/config.json",
+    "size": 1938,
+    "sha256": "83f6916d13ef0f556ac461f28308dc2bffa7ebeadee8ec9e2db5812020ea5bb4"
+   }
+  ]
  },
  "runtime": {
   "binary": "/home/sadism/.local/share/karen/llama/llama-server",

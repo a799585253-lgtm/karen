@@ -48,9 +48,10 @@ def main() -> int:
 
     binp = os.path.join(a.llama_dir, "llama-server")
     try:
-        ver = subprocess.run([binp, "--version"], capture_output=True, text=True,
-                             timeout=30, env={**os.environ,
-                                              "LD_LIBRARY_PATH": a.llama_dir}).stdout
+        pr = subprocess.run([binp, "--version"], capture_output=True, text=True,
+                            timeout=30, env={**os.environ,
+                                             "LD_LIBRARY_PATH": a.llama_dir})
+        ver = (pr.stdout or "") + (pr.stderr or "")
     except Exception as e:                        # noqa: BLE001
         print(f"运行时不可用：{e}")
         return 2
