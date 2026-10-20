@@ -175,6 +175,8 @@ def _is_activity_query(text: str) -> bool:
     if re.search(r"(很差|做得差|做的差|不行|不错|很好|失望|评价|"
                  r"只想聊|陪我|不想干活|不想工作|聊会儿)", text or ""):
         return False
+    if re.search(r"(授权|权限|批准|申请权|承诺|边界|设置|会创建|会不会创建)", text or ""):
+        return False
     if re.search(r"((想|打算|计划|准备).{0,4}(做|干|折腾)|想做的事|想做什么)", text or ""):
         return False
     return bool(_ACTIVITY_QUERY.search(text or ""))
