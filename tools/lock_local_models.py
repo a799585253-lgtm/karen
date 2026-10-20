@@ -19,6 +19,7 @@ OUT = os.path.join(ROOT, "config", "local-models.lock.json")
 DEFAULT_MODELS = os.path.expanduser("~/.local/share/karen/models")
 DEFAULT_LLAMA = os.path.expanduser("~/.local/share/karen/llama")
 LAYA_PY = os.path.expanduser("~/.local/share/karen/pyenv-laya/bin/python")
+LAYA_DIR = os.path.expanduser("~/.local/share/karen/models/laya-multilingual")
 
 
 def sha256(path: str) -> str:
@@ -56,6 +57,13 @@ def main() -> int:
     version = next((ln.split("version:")[1].strip() for ln in ver.splitlines()
                     if "version:" in ln), "unknown")
 
+    laya_files = []
+    for root, dirs, fs in os.walk(LAYA_DIR):
+        for name in sorted(fs):
+            p = os.path.join(root, name)
+            laya_files.append({"path": p, "rel": os.path.relpath(p, LAYA_DIR),
+                               "size": os.path.getsize(p), "sha256": sha256(p)})
+
     manifest = {
         "schema": 1,
         "generation": {
@@ -72,6 +80,9 @@ def main() -> int:
             "license": "apache-2.0",
             "params": "322M",
             "python": LAYA_PY,
+            "local_dir": LAYA_DIR,
+            "revision": "7b928d828b7b0e022f929d9bd2e44165aa270148",
+            "files": laya_files,
         },
         "runtime": {"binary": binp, "lib_dir": a.llama_dir, "version": version},
         "templates": {

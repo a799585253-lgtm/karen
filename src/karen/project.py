@@ -57,9 +57,7 @@ class Projects:
                           "why": "Wiki 里标记为未解决的问题",
                           "origin": "self", "from_wiki": g["slug"]})
         if not cands:
-            cands.append({"title": "整理一份房间观察笔记",
-                          "why": "没有未完成的事，环境里能留下一个可复用的记录",
-                          "origin": "self"})
+            return []          # 没有真实缺口就等待，不注入"观察笔记"来制造忙碌
         return cands[:4]
 
     # ------------------------------------------------------------ create

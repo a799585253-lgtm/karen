@@ -28,6 +28,14 @@ MAX_BODY = 32 * 1024
 DEFAULT_INTERVAL = 45.0
 
 
+def uuid_slug(text: str, n: int = 6) -> str:
+    """把项目标题变成安全的文件名片段。"""
+    import re
+    import uuid
+    base = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff]+", "-", text).strip("-")[:24] or "project"
+    return f"{base}-{uuid.uuid4().hex[:n]}"
+
+
 def _ro(db_path: str) -> sqlite3.Connection:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
     con.row_factory = sqlite3.Row
@@ -41,12 +49,13 @@ class Hub:
     def __init__(self, state_dir: str, model_config: str | None = None,
                  force_offline: bool = False, interval: float = DEFAULT_INTERVAL,
                  display: bool = False, continuous: bool = False,
-                 approved: bool | None = None):
+                 approved: bool | None = None, local: bool = False):
         self.state_dir = os.path.abspath(state_dir)
         self.db = os.path.join(self.state_dir, "karen.db")
         self.interval = interval
         self.display = bool(display)
         self.continuous = bool(continuous)
+        self.local = bool(local)
         # 新增外传默认关闭：只有操作者显式设置环境变量才允许真正发送。
         self.approved = (os.environ.get("KAREN_CONTINUOUS_APPROVED") == "1"
                          if approved is None else bool(approved))
@@ -97,9 +106,43 @@ class Hub:
                 from urllib.parse import urlparse
                 u = urlparse(self.cfg["base_url"])
                 allow = {(u.hostname or "127.0.0.1", u.port or 80)}
-            self.rt = Runtime(self.state_dir, offline=not self.live,
+            if self.local:
+                allow = {("127.0.0.1", 8740)}
+            self.rt = Runtime(self.state_dir, offline=not (self.live or self.local),
                               network_allow=allow, network_serve=True)
-            if self.live:
+            if self.local:
+                from . import localstack
+                from . import project as projectmod
+                from . import schedule as schedmod
+                from . import wiki as wikimod
+                from .local_life import LocalChat
+                m = localstack.load_manifest()
+                v = localstack.verify(m)
+                if not v["ok"]:
+                    self.offline_reason = "本地模型未就绪：" + "；".join(v["problems"])
+                    self.local = False
+                    self.live = False
+                    return
+                self.gen = localstack.LocalGen(m, port=8740)
+                self.gen.start(timeout=180)
+                self.laya = localstack.Laya(m)
+                self.wiki = wikimod.Wiki(os.path.join(self.state_dir, "wiki"))
+                self.sched = schedmod.Scheduler(self.rt)
+                self.projects = projectmod.Projects(self.rt, self.wiki)
+                self.local_chat = LocalChat(self.rt, self.gen, self.laya,
+                                            self.wiki, self.projects, self.sched)
+                self.live = True
+                self.local_status = localstack.status(m)
+                # 启动不自动开项目：只恢复已经到期的「继续」事项。
+                # 新项目由用户点「提一个项目」触发，避免开机就烧模型。
+                try:
+                    due = [r for r in self.sched.due() if json.loads(r["payload"]).get("action") == "continue"]
+                    for r in due:
+                        self._advance_project(json.loads(r["payload"]))
+                        self.sched.mark(r["id"])
+                except Exception:                    # noqa: BLE001
+                    pass
+            if self.live and not self.local:
                 from .talk import Talker
                 self.talker = Talker(self.rt, self.cfg, self.key)
                 if self.continuous:
@@ -138,10 +181,65 @@ class Hub:
             raise box["exc"]
         return box.get("ok")
 
+    # ------------------------------------------------------------ local mode
+    def _local_bootstrap_safe(self) -> None:
+        try:
+            self._bootstrap_project()
+            self.sched.run_due({"project.advance": self._advance_project})
+        except Exception as e:                       # noqa: BLE001
+            try:
+                self.rt.store.append("notice", "karen", "self_report",
+                                     {"kind": "bootstrap_error",
+                                      "text": f"{type(e).__name__}: {e}"},
+                                     episode="life")
+            except Exception:                        # noqa: BLE001
+                pass
+
+    def _bootstrap_project(self) -> None:
+        """没有项目且没有待办时才提议一次；完成后不自动补新的。"""
+        if self.projects.list() or self.sched.pending():
+            return
+        self.sched.add("project.advance", time.time() + 3,
+                       {"action": "propose"})
+
+    def _advance_project(self, payload: dict) -> dict:
+        if payload.get("action") == "propose":
+            if self.projects.list(status="running"):
+                return {"skipped": "已有进行中的项目"}
+            cands = self.projects.propose()
+            if not cands:
+                return {"proposed": 0}
+            pick = self.local_chat.choose(cands)
+            c = pick["chosen"]
+            draft = self.gen.generate(
+                "你是凯伦。写一段 120 字以内的项目笔记，具体、不抒情、不提模型。",
+                f"项目：{c['title']}。理由：{c.get('why') or '自己的一个缺口'}",
+                max_tokens=220)
+            content = (draft["text"] or "").strip() or f"# {c['title']}\n"
+            path = f"notes/{uuid_slug(c['title'])}.md"
+            p = self.projects.create(
+                c["title"], c.get("why", ""),
+                [{"id": "write", "tool": "workspace.write",
+                  "args": {"path": path, "content": content}}],
+                origin=c.get("origin", "self"), artifact=path)
+            self.sched.add("project.advance", time.time() + 2,
+                           {"action": "continue", "id": p["id"]})
+            return {"created": p["id"], "basis": pick["basis"]}
+        pid = payload.get("id")
+        if not pid:
+            return {"skipped": True}
+        res = self.projects.advance(pid)
+        if not res["ok"] and self.projects.get(pid)["status"] == "running":
+            self.sched.add("project.advance", time.time() + 30,
+                           {"action": "continue", "id": pid})
+        return {"advanced": pid, "ok": res["ok"], "status": res["status"]}
+
     # ------------------------------------------------------------ actions
     def say(self, text: str) -> dict:
         def job(rt):
             text_ = text.strip()[:1000]
+            if self.local:
+                return self.local_chat.say(text_)
             if not self.live:
                 rt.store.append("user_message", "user", "human_testimony",
                                 {"text": text_}, episode="web")
@@ -262,8 +360,10 @@ class Hub:
                     for r in con.execute(
                         "SELECT occurred_at AS at, json_extract(payload,'$.text') AS text"
                         " FROM events"
-                        " WHERE kind='observation' AND producer='world'"
-                        " ORDER BY id DESC LIMIT 6")]
+                        " WHERE (kind='observation' AND producer='world')"
+                        "    OR (kind='notice' AND json_extract(payload,'$.kind') IN"
+                        "        ('project','project_done','project_failed','choose'))"
+                        " ORDER BY id DESC LIMIT 8")]
                 messages = [
                     {"id": r["id"], "at": r["at"], "role": r["role"], "text": r["text"]}
                     for r in con.execute(
@@ -298,8 +398,10 @@ class Hub:
             pass
         return {"mode": {"live": self.live, "model": (self.cfg or {}).get("model"),
                          "display": self.display, "continuous": self.continuous,
+                         "local": self.local,
                          "approved": self.approved,
                          "reason": None if self.live else self.offline_reason},
+                "local_status": getattr(self, "local_status", None),
                 "paused": paused, "stopped": stopped,
                 "activity_on": self.activity_on, "interval": self.interval,
                 "budget": b, "activity": activity,
@@ -392,7 +494,14 @@ async function refresh(){
   try{
     const s=await j('/api/state');
     const m=$('#mode');
-    if(s.mode.live&&s.mode.continuous){
+    if(s.mode.live&&s.mode.local){
+      m.textContent='本地模式 · Qwen2.5-7B + Laya';
+      m.className='badge live';
+      $('#hint').style.display='block';
+      $('#hint').textContent='本地推理：不消耗云端额度，不上传对话。Laya 只提供判断信号，'+
+        '接不接活、怎么改状态由内核决定。';
+      $('#a').disabled=true;$('#a').textContent='自主活动（本地模式）';
+    }else if(s.mode.live&&s.mode.continuous){
       m.textContent='连续模式 · '+(s.mode.model||'')+(s.mode.approved?'':' · 未授权外发');
       m.className='badge '+(s.mode.approved?'live':'off');
       $('#hint').style.display='block';
@@ -556,6 +665,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(hub.set_paused(False))
             elif path == "/api/activity":
                 self._json(hub.set_activity(bool(body.get("on"))))
+            elif path == "/api/project":
+                if not hub.local:
+                    self._json({"error": "只在本地模式可用"}, 400)
+                    return
+                self._json(hub.call(lambda rt: hub._advance_project(
+                    {"action": "propose"}), timeout=300))
             elif path == "/api/preview":
                 self._json(hub.preview(str(body.get("text") or "")))
             else:
@@ -587,9 +702,9 @@ def find_port(preferred: int = 8765, host: str = "127.0.0.1", tries: int = 20) -
 def serve(state_dir: str, *, port: int = 0, open_browser: bool = True,
           model_config: str | None = None, force_offline: bool = False,
           interval: float = DEFAULT_INTERVAL, display: bool = False,
-          continuous: bool = False) -> None:
+          continuous: bool = False, local: bool = False) -> None:
     hub = Hub(state_dir, model_config=model_config, force_offline=force_offline,
-              interval=interval, display=display, continuous=continuous)
+              interval=interval, display=display, continuous=continuous, local=local)
     p = port or find_port()
     httpd = Server(("127.0.0.1", p), Handler)
     httpd.hub = hub                            # type: ignore[attr-defined]
@@ -602,6 +717,8 @@ def serve(state_dir: str, *, port: int = 0, open_browser: bool = True,
     if continuous:
         print("模式：连续模式（多轮 + 意愿 + 工作；"
               + ("已授权外发" if hub.approved else "未授权外发，只做本地预览") + "）")
+    if local:
+        print("模式：本地模式（本地 7B + Laya；不消耗云端额度）")
     print("只监听 127.0.0.1；按 Ctrl-C 停止。")
     if open_browser:
         try:
@@ -630,10 +747,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="展示模式：单轮，只发送当前输入 + 合成房间状态")
     ap.add_argument("--continuous", action="store_true",
                     help="连续模式：多轮对话 + 意愿 + 工作（默认不授权外发）")
+    ap.add_argument("--local", action="store_true",
+                    help="本地模式：本地 7B + Laya，不消耗云端额度")
     a = ap.parse_args(argv)
     serve(a.state, port=a.port, open_browser=not a.no_browser,
           model_config=a.model_config, force_offline=a.offline,
-          interval=a.interval, display=a.display, continuous=a.continuous)
+          interval=a.interval, display=a.display, continuous=a.continuous,
+          local=a.local)
     return 0
 
 

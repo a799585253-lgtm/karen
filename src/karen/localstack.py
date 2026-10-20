@@ -192,7 +192,7 @@ class Laya:
         except Exception as e:                    # noqa: BLE001
             return False, f"{type(e).__name__}"
 
-    def decide(self, state: str, question: dict, *, timeout: float = 120) -> dict:
+    def decide(self, state: str, question: dict, *, timeout: float = 30) -> dict:
         """question: {"type":"choice","options":[...]} 或 {"type":"noul","proposition":"..."}"""
         payload = json.dumps({"model": self.d["model"], "state": state,
                               "question": question}, ensure_ascii=False)
