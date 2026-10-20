@@ -659,8 +659,14 @@ def t_frame_invariants_say():
              "reference": "current", "discourse": "question", "need": "none",
              "focus": "是否公开", "owner": "karen",
              "object_kind": "private_note", "visibility": "public"},
+            {"intent": "chat", "purpose": "privacy", "topic": "资料归属",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "资料是否公开", "owner": "unknown",
+             "object_kind": "document", "visibility": "unknown"},
         ], ["我的私人笔记是否分享由我自己决定。",
-            "这份资料是否公开，我还没有决定。"])
+            "这份资料是否公开，我还没有决定。",
+            "好的，那这份资料暂时保密。",
+            "我还不知道这份资料是谁的，也不确定是否公开，先确认一下。"])
         chat = LocalChat(rt, g, None, None, None)
         r = chat.say("你自己的私人笔记")
         check("say frame 覆盖模型错 owner",
@@ -670,6 +676,12 @@ def t_frame_invariants_say():
         r2 = chat.say("这份资料是否公开，我还没决定")
         check("say 疑问/未定不变成公开",
               r2["u"].get("visibility") == "unknown", str(r2["u"]))
+        r3 = chat.say("这份资料是否公开，我还没决定")
+        check("未定对象不替用户断言保密/公开",
+              r3["u"].get("owner") == "unknown" and r3["u"].get("visibility") == "unknown"
+              and r3["repair"] == "privacy_unknown_asserted"
+              and r3["expression_quality"] == "reexpressed",
+              f"{r3['repair']}/{r3['expression_quality']}/{r3['reply'][:40]}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

@@ -256,6 +256,11 @@ class LocalChat:
                 return "permission_application_denied"
         if st == "privacy_boundary":
             fr = u.get("frame") or {}
+            if fr.get("owner") == "unknown" and fr.get("visibility") == "unknown":
+                if re.search(r"(保密|不公开|公开|私密|分享|给)", r) \
+                        and not re.search(r"(不知道|不确定|需要确认|取决于|谁的|你决定|先确认|"
+                                          r"是否|还没决定|没有决定|未决定|还没想好)", r):
+                    return "privacy_unknown_asserted"
             if fr.get("owner") == "karen" and re.search(
                     r"你的.{0,10}(私人)?(笔记|文件|内容).{0,16}(你|自己)(决定|分享|保留|批准)", r):
                 return "privacy_owner_reversed"
@@ -320,7 +325,8 @@ class LocalChat:
                             if fr.get("owner") == "karen" else
                             "用户说的是用户自己的私人内容：由用户决定，凯伦不能要求或占为己有。"
                             if fr.get("owner") == "user" else
-                            "所有者未确定：先澄清，不默认归凯伦。"))
+                            "所有者与可见性都未确定：先澄清，不默认归凯伦，"
+                            "也不要替用户断言保密或公开。"))
         if j.get("stance") == "state_report":
             facts.append("功能状态：" + self._state_words()
                          + "；不否认状态，也不冒充人类主观体验。")
