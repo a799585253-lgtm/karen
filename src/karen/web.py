@@ -404,6 +404,32 @@ class Hub:
                  "fen_cap": s["fen_cap"], "avail_fen": s["avail_fen"]}
         except Exception:                            # noqa: BLE001
             pass
+        interests = []
+        try:
+            import sqlite3
+            cc = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)
+            cc.row_factory = sqlite3.Row
+            if cc.execute("SELECT 1 FROM sqlite_master WHERE name='interests'").fetchone():
+                interests = [dict(r) for r in cc.execute(
+                    "SELECT object_id, state, weight, note FROM interests"
+                    " WHERE state IN ('trial','maintained') ORDER BY weight DESC LIMIT 4")]
+            cc.close()
+        except Exception:                            # noqa: BLE001
+            interests = []
+        projects = []
+        pdir = os.path.join(self.state_dir, "projects")
+        if os.path.isdir(pdir):
+            for f in sorted(os.listdir(pdir))[-4:]:
+                if not f.endswith(".json"):
+                    continue
+                try:
+                    p = json.load(open(os.path.join(pdir, f), encoding="utf-8"))
+                except Exception:            # noqa: BLE001
+                    continue
+                projects.append({"id": p.get("id"), "title": p.get("title"),
+                                 "status": p.get("status"), "stage": p.get("stage"),
+                                 "origin": p.get("origin"),
+                                 "artifact": p.get("artifact")})
         return {"mode": {"live": self.live, "model": (self.cfg or {}).get("model"),
                          "display": self.display, "continuous": self.continuous,
                          "local": self.local,
@@ -413,6 +439,7 @@ class Hub:
                 "paused": paused, "stopped": stopped,
                 "activity_on": self.activity_on, "interval": self.interval,
                 "budget": b, "activity": activity,
+                "interests": interests, "projects": projects,
                 "messages": list(reversed(messages)), "counts": counts}
 
 
@@ -472,7 +499,11 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
   </details>
 </section>
 <aside>
-  <div class="box"><h2>她正在做</h2><ul id="acts"><li>—</li></ul></div>
+  <div class="box"><h2>她在经营什么</h2>
+    <div id="intr" style="font-size:13px;color:var(--muted);margin-bottom:6px">—</div>
+    <ul id="proj" style="list-style:none;margin:0 0 6px;padding:0;font-size:13px"></ul>
+    <h2 style="font-size:12px;color:var(--muted);margin:10px 0 2px">最近动作</h2>
+    <ul id="acts"><li>—</li></ul></div>
   <div class="box"><h2>状态</h2>
     <div class="kv"><span>自主活动</span><b id="act">—</b></div>
     <div class="kv"><span>暂停</span><b id="paused">—</b></div>
@@ -540,6 +571,19 @@ async function refresh(){
     const ul=$('#acts');ul.innerHTML='';
     (s.activity.length?s.activity:[{text:'还没有活动记录'}]).forEach(a=>{
       const li=document.createElement('li');li.textContent=a.text;ul.appendChild(li)});
+    const it=$('#intr');
+    if(it){it.textContent=(s.interests&&s.interests.length)
+      ? s.interests.map(i=>i.object_id+'（'+i.state+'）').join(' · ')
+      : '还没有维持中的兴趣';}
+    const pj=$('#proj');
+    if(pj){pj.innerHTML='';
+      const rows=(s.projects||[]).slice().reverse();
+      (rows.length?rows:[{title:'还没有项目',status:'—',stage:''}]).forEach(p=>{
+        const li=document.createElement('li');
+        li.textContent=p.title+' · '+p.status+(p.stage?(' / '+p.stage):'')+
+          (p.origin?(' · '+p.origin):'');
+        li.style.padding='3px 0';li.style.borderBottom='1px solid #f1efe9';
+        pj.appendChild(li);});}
     // History is the only source of bubbles; each event id renders once.
     (s.messages||[]).forEach(x=>{
       if(seen.has(x.id))return;seen.add(x.id);

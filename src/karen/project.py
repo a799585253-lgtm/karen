@@ -63,11 +63,13 @@ class Projects:
     # ------------------------------------------------------------ create
     def create(self, title: str, why: str, steps: list[dict], *,
                origin: str = "self", artifact: str | None = None,
-               accept_markers: list[str] | None = None) -> dict:
+               accept_markers: list[str] | None = None,
+               sources: list[dict] | None = None) -> dict:
         pid = f"prj-{uuid.uuid4().hex[:8]}"
         p = {"id": pid, "title": title, "why": why, "origin": origin,
-             "status": "running", "created_at": time.time(),
+             "status": "running", "stage": "idea", "created_at": time.time(),
              "steps": steps, "artifact": artifact, "failures": [],
+             "sources": sources or [], "result": None,
              "accept_markers": accept_markers or ["依据", "结论", "下一步"],
              "next_steps": [], "history": []}
         # 流程状态独立存，便于暂停/恢复
@@ -93,6 +95,8 @@ class Projects:
         res = flow.run(max_steps=max_steps)
         p["history"].append({"at": time.time(), **res})
         if res.get("partial"):
+            p["stage"] = "prototype"
+            p["result"] = {"receipts": flow.state.get("log", [])[-5:], "partial": True}
             self.save(p)
             return {"ok": True, "partial": True, "status": "running",
                     "done": res["done"], "pending": res.get("pending")}
@@ -122,6 +126,9 @@ class Projects:
                         "artifact_ok": False}
             p["status"] = "done"
             p["artifact_ok"] = True
+            p["stage"] = "verified"
+            p["result"] = {"receipts": flow.state.get("log", [])[-6:],
+                           "artifact_bytes": len(body), "steps": len(p["steps"])}
             if art and os.path.exists(os.path.join(self.rt.workspace.root, art)):
                 n = self.wiki.write(f"project-{pid}", p["title"],
                                     f"项目产出：`{art}`\n\n起因：{p['why']}",

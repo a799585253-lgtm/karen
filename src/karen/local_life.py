@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 
 from . import payload, verify_work, will
@@ -58,12 +59,16 @@ class LocalChat:
             u = {"valid": True, "intent": "chat", "target": None, "action": None,
                  "claim": "", "temporary": False,
                  "understanding": (r["text"] or "")[:60]}
-        # 明确写在句子里的 workspace 相对路径优先：小模型常漏字段，路径是可核对的硬信息。
+        # 明确写在句子里的 workspace 路径优先：小模型常漏字段，路径是可核对的硬信息。
         m = re.search(r"([\w\-./]+\.(?:md|txt|json|py))", text)
-        if m and ".." not in m.group(1) and not m.group(1).startswith("/"):
-            u["target"] = m.group(1)
-            if u.get("intent") in (None, "", "chat", "question"):
-                u["intent"] = "work"
+        if not m:
+            m = re.search(r"((?:notes|out|src|wiki)/[\w\-./]*)", text)
+        if m:
+            tgt = m.group(1).rstrip("，。、）)")
+            if ".." not in tgt and not tgt.startswith("/"):
+                u["target"] = tgt
+                if u.get("intent") in (None, "", "chat", "question"):
+                    u["intent"] = "work"
         # 纠正/撤销是内核对用户的承诺，不能依赖小模型分类对不对。
         if re.search(r"(撤销|收回|取消刚才|刚才那条不算)", text):
             u["intent"] = "revoke"
@@ -75,17 +80,48 @@ class LocalChat:
     def _local_work(self, text: str, target: str | None) -> dict:
         material = ""
         if target:
-            try:
-                material = self.rt.workspace.execute("read", target).get("text") or ""
-            except Exception as e:                       # noqa: BLE001
-                return {"ok": False, "check": f"读不到材料：{type(e).__name__}",
-                        "path": None, "verdict": "accept"}
+            full = os.path.abspath(os.path.join(self.rt.workspace.root, target))
+            root = os.path.abspath(self.rt.workspace.root)
+            if not full.startswith(root + os.sep) and full != root:
+                return {"ok": False, "check": "目标在 workspace 之外", "path": None,
+                        "verdict": "accept"}
+            if os.path.isdir(full):
+                parts = []
+                for dirpath, dirs, files in os.walk(full):
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    for fn in sorted(files):
+                        if not fn.endswith((".md", ".txt")):
+                            continue
+                        parts.append(open(os.path.join(dirpath, fn), encoding="utf-8",
+                                          errors="ignore").read())
+                        if len(parts) >= 12:
+                            break
+                    if len(parts) >= 12:
+                        break
+                material = "\n".join(parts)
+            else:
+                try:
+                    material = self.rt.workspace.execute("read", target).get("text") or ""
+                except Exception as e:                       # noqa: BLE001
+                    return {"ok": False, "check": f"读不到材料：{type(e).__name__}",
+                            "path": None, "verdict": "accept"}
         if not material:
             return {"ok": False, "check": "没有可读的材料", "path": None,
                     "verdict": "accept"}
 
         # 抽取式：模型只负责“选哪几句”，原文由程序逐字取出，避免改写造成编造。
-        sents = [s.strip() for s in re.split(r"[。！？\n]", material) if len(s.strip()) >= 8][:12]
+        sents, seen_txt = [], set()
+        for s in re.split(r"[。！？\n]", material):
+            s = s.strip()
+            if len(s) < 8:
+                continue
+            key = " ".join(s.split()).lower()
+            if key in seen_txt:
+                continue
+            seen_txt.add(key)
+            sents.append(s)
+            if len(sents) >= 12:
+                break
         if len(sents) < 3:
             return {"ok": False, "check": "材料里的完整句子不足三条", "path": None,
                     "verdict": "accept"}

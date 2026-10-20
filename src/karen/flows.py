@@ -16,6 +16,9 @@ TOOLS = {
     "workspace.write": ("path", "content"),
     "workspace.read": ("path",),
     "workspace.list": (),
+    # 已登记的确定性算子：只读写 workspace，无 shell、无网络、参数受限。
+    "text.index": ("out",),
+    "text.dedupe": ("path", "out"),
 }
 
 
@@ -43,6 +46,42 @@ def _exec(rt, step: dict) -> dict:
         return {"path": args["path"], "chars": len(r.get("text") or "")}
     if tool == "workspace.list":
         return {"entries": rt.workspace.execute("list", ".").get("entries", [])}
+    if tool == "text.index":
+        root = rt.workspace.root
+        rows = []
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in sorted(files):
+                if name.startswith("."):
+                    continue
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, root)
+                try:
+                    body = open(full, encoding="utf-8", errors="ignore").read()
+                except OSError:
+                    continue
+                rows.append((rel, os.path.getsize(full), body.count("\n") + 1))
+        lines = ["# 资料索引", "", "| 文件 | 字节 | 行数 |", "|---|---|---|"]
+        lines += [f"| {p} | {b} | {n} |" for p, b, n in rows]
+        rt.workspace.execute("write", args["out"], {"content": "\n".join(lines) + "\n"})
+        return {"path": args["out"], "files": len(rows),
+                "bytes": sum(b for _, b, _ in rows)}
+    if tool == "text.dedupe":
+        body = rt.workspace.execute("read", args["path"]).get("text") or ""
+        mode = args.get("mode") or "normalized"
+        seen, kept, total = set(), [], 0
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            total += 1
+            key = line.strip() if mode == "exact" else " ".join(line.split()).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(line.rstrip())
+        rt.workspace.execute("write", args["out"], {"content": "\n".join(kept) + "\n"})
+        return {"path": args["out"], "mode": mode, "before": total,
+                "after": len(kept), "dropped": total - len(kept)}
     raise FlowError(tool)
 
 

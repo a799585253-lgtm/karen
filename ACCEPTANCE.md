@@ -90,3 +90,18 @@
 
 | L6 真实本地生成 | 已跑：Qwen2.5-7B Q4 在 4060 Ti 上 42 tok/s、显存 5618/8188 MiB；网页本地模式可对话（0.7 s/轮） |
 | L7 Laya 决策 | 已跑：multilingual 本地快照，加载 6.8 s、判断 410 ms；忙时情景给 accept（应为 negotiate），accuracy 0.5（n=2），**不可用作决策层** |
+
+### 兴趣切片验收（0.1001 修正）
+
+| 检查 | 期望 | 证据 |
+|---|---|---|
+| 空实例不造候选 | `propose() == []` | `tests/test_workbench.py` I9 |
+| 兴趣带来源 | `interests.note` 前缀标 seed/self/user | `/tmp/KAREN_INTEREST_5` |
+| 等待不建项目 | Laya wait 0.69 → 项目数 0→0 | demo_interest phase1 |
+| 内核接受才开工 | `will.decide` accept 后建项目，origin=user_request | demo_interest phase1 |
+| 工件来自真实算子 | 回执含 before/after/dropped | I3、`notes/compare.md` |
+| 过程可追溯 | stage/prototype→verified、sources、result.receipts | I5–I8 |
+| 重启继续并复用方法 | phase2 续完、写 `method-normalized-dedupe`、再访兴趣 | demo_interest phase2 |
+
+注意：结构检查只证明工件形状（字数/行数/小节标记），不证明内容语义正确；
+`text.index`/`text.dedupe` 的结果是确定性算子输出，可核对，但不是"她理解了资料"。
