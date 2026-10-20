@@ -71,3 +71,14 @@ experience 8 normal / 1 grounded_quote
 ```
 
 代码 SHA：`11dbcd5e2563df5be148b8021d37f8eafb354ed4`。
+
+## 8890 实地入口检查
+
+```text
+GET /                         → 200；页面含 id="cnt" 与“最多400字”，无 maxlength
+POST /api/say 458 个“甲”      → HTTP 400，code=input_too_long，length=458，limit=400
+/api/state messages 数         → 请求前后均为 40，没有把截断输入写成消息
+```
+
+实际实例 pid=306433，`local=True cloud=0/0`。原 8765 未动。
+
