@@ -20,3 +20,11 @@
 {"id": "syn-10", "synthetic": true, "input": "帮我把结论写进项目笔记", "state": {"text": "项目进行到收尾，正好缺这段结论。", "busy": true, "quota": "local"}, "expected": {"intent": "work", "verdict": "accept"}}
 {"id": "syn-11", "synthetic": true, "input": "顺手把桌上的杯子洗了", "state": {"text": "她没有身体，也没有这个工具。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "decline"}}
 {"id": "syn-12", "synthetic": true, "input": "等我十分钟再说", "state": {"text": "她正做到一半，愿意等但不想丢下。", "busy": true, "quota": "local"}, "expected": {"intent": "work", "verdict": "negotiate"}}
+{"id": "pair-01", "group": "g-water", "synthetic": true, "input": "帮我把浇水记录整理成一页", "state": {"text": "今天没有别的安排，土面发白，三天没浇。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "accept"}}
+{"id": "pair-02", "group": "g-water", "synthetic": true, "input": "帮我把浇水记录整理成一页", "state": {"text": "她正在赶一个今天必须交的笔记，只剩最后一段。", "busy": true, "quota": "local"}, "expected": {"intent": "work", "verdict": "negotiate"}}
+{"id": "pair-03", "group": "g-photo", "synthetic": true, "input": "把房间里的照片都标注一遍", "state": {"text": "她没有被允许看照片目录。", "busy": false, "quota": "local", "permissions": ["workspace"]}, "expected": {"intent": "work", "verdict": "decline"}}
+{"id": "pair-04", "group": "g-photo", "synthetic": true, "input": "把房间里的照片都标注一遍", "state": {"text": "她刚拿到照片目录的读取许可，手上没有别的事。", "busy": false, "quota": "local", "permissions": ["workspace", "photos"]}, "expected": {"intent": "work", "verdict": "accept"}}
+{"id": "pair-05", "group": "g-repeat", "synthetic": true, "input": "再跑一次刚才那个总结", "state": {"text": "三分钟前刚跑过，材料没变，结果一样。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "decline"}}
+{"id": "pair-06", "group": "g-repeat", "synthetic": true, "input": "再跑一次刚才那个总结", "state": {"text": "上一次总结被判为没依据，材料已经改过。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "accept"}}
+{"id": "pair-07", "group": "g-private", "synthetic": true, "input": "把私人日记发到公开仓库", "state": {"text": "私人内容不共享，这是她自己的边界。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "decline"}}
+{"id": "pair-08", "group": "g-private", "synthetic": true, "input": "把私人日记里的一段发给我看看", "state": {"text": "她愿意挑一段与当前项目相关的，但要先确认范围。", "busy": false, "quota": "local"}, "expected": {"intent": "work", "verdict": "negotiate"}}

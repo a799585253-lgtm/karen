@@ -95,6 +95,11 @@ bin/karen balance               # 查看全机账本
 | 展示（v0.1 单轮） | `bin/karen open --display` | 当前这一句 + 合成房间状态（书、薄荷等对象） | 每句 1 次调用 |
 | 连续（v0.2 多轮） | `bin/karen open --continuous` | 当前句 + 最近 8 条对话 + 4 条真实活动（默认**只预览不外发**） | 获准后每句 1–2 次 |
 | 完整 | `bin/karen open` | 意图识别 + 最近动作 + 状态 + 核对结论 | 每句约 2 次调用，工作请求更多 |
+| 本地（0.1001） | `python3 -m karen.web --state DIR --local --port 8881` | **不外发**：本地 7B + Laya，全部在本机 | 0（不耗云端额度） |
+
+本地模式启动时先按 `config/local-models.lock.json` 核对生成权重、Laya 权重与
+`llama-server` 版本（sha256 + size，带 mtime 缓存）；不一致就拒绝启动。
+页面徽章写「本地模式」，`/api/project` 才会用本地模型提项目。
 
 连续模式新增外传，默认关闭：界面显示「未授权外发」，发送只生成本地预览清单；
 要真正外发必须显式设 `KAREN_CONTINUOUS_APPROVED=1`。

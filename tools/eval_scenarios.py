@@ -25,14 +25,26 @@ def load():
     return [json.loads(l) for l in open(SC, encoding="utf-8") if l.strip()]
 
 
+def group_of(r: dict) -> str:
+    """分组键 = 请求本身：同一请求的不同个人状态必须同组，切分时不能跨集。"""
+    import hashlib
+    return "req-" + hashlib.sha1((r.get("input") or r.get("id", "")).encode()).hexdigest()[:8]
+
+
 def build() -> int:
     os.makedirs(DATA, exist_ok=True)
+    rows = load()
+    groups = sorted({group_of(r) for r in rows})
+    eval_groups = {g for g in groups if sum(map(ord, g)) % 3 == 0}
+    if not eval_groups and groups:
+        eval_groups = {groups[0]}
     tr = open(os.path.join(DATA, "train.jsonl"), "w", encoding="utf-8")
     ev = open(os.path.join(DATA, "eval.jsonl"), "w", encoding="utf-8")
-    n = 0
-    for s in load():
+    n_tr = n_ev = 0
+    for s in rows:
         rec = {
-            "id": s["id"], "source": "synthetic/scenarios", "synthetic": True,
+            "id": s["id"], "group": group_of(s),
+            "source": "synthetic/scenarios", "synthetic": True,
             "state": s.get("state", {}),
             "input": s.get("input", ""),
             "context": [],
@@ -42,10 +54,17 @@ def build() -> int:
             "outcome": {"ok": True, "code": "synthetic"},
             "receipts": [],
         }
-        (tr if n % 3 else ev).write(json.dumps(rec, ensure_ascii=False) + "\n")
-        n += 1
+        if group_of(s) in eval_groups:
+            ev.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            n_ev += 1
+        else:
+            tr.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            n_tr += 1
     tr.close(); ev.close()
-    print(f"写入 {n} 条（eval 每 3 条取 1）→ {DATA}")
+    print(json.dumps({"rows": len(rows), "train": n_tr, "eval": n_ev,
+                      "groups": len(groups), "eval_groups": sorted(eval_groups)},
+                     ensure_ascii=False))
+    print(f"写入 {DATA}")
     return 0
 
 

@@ -71,21 +71,57 @@ def predict(W, b, X):
     return logits.argmax(axis=1)
 
 
-def loo(X, y):
-    hit = 0
-    for i in range(len(y)):
-        mask = np.arange(len(y)) != i
-        W, b = fit_head(X[mask], y[mask])
-        hit += int(predict(W, b, X[i:i + 1])[0] == y[i])
-    return hit / len(y)
+def group_of(r: dict) -> str:
+    import hashlib
+    return "req-" + hashlib.sha1((r.get("input") or r.get("id", "")).encode()).hexdigest()[:8]
+
+
+def loo_grouped(X, y, groups):
+    """留一组：同情景的不同状态要么都在训练，要么都在测试。"""
+    hit = tot = 0
+    for g in sorted(set(groups)):
+        test = np.array([x == g for x in groups])
+        if test.all() or (~test).sum() < len(LABELS):
+            continue
+        W, b = fit_head(X[~test], y[~test])
+        pred = predict(W, b, X[test])
+        hit += int((pred == y[test]).sum())
+        tot += int(test.sum())
+    return (hit / tot) if tot else 0.0, tot
+
+
+def predict_text(text: str) -> int:
+    """用候选头做一次真实推理：加载 → 归一化 → argmax。候选不存在就报错。"""
+    if not os.path.exists(OUT):
+        print(json.dumps({"ok": False, "error": "候选不存在，先跑 --fit"}, ensure_ascii=False))
+        return 2
+    cand = json.load(open(OUT, encoding="utf-8"))
+    m = localstack.load_manifest()
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    import laya                                       # noqa: E402
+    agent = laya.load(m["decision"]["local_dir"])
+    X = embed(agent, [text])
+    X = (X - np.array(cand["mean"])) / np.array(cand["std"])
+    W, b = np.array(cand["W"]), np.array(cand["b"])
+    logits = (X @ W + b)[0]
+    p = np.exp(logits - logits.max())
+    p = p / p.sum()
+    print(json.dumps({"ok": True, "verdict": LABELS[int(p.argmax())],
+                      "probs": {k: round(float(v), 3) for k, v in zip(LABELS, p)},
+                      "source": "training/out/laya-head.json",
+                      "kind": cand["kind"]}, ensure_ascii=False))
+    return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fit", action="store_true")
+    ap.add_argument("--predict", default="")
     a = ap.parse_args()
+    if a.predict:
+        return predict_text(a.predict)
     if not a.fit:
-        print("需要 --fit")
+        print("需要 --fit 或 --predict")
         return 2
 
     m = localstack.load_manifest()
@@ -105,22 +141,31 @@ def main() -> int:
     sys.path.insert(0, os.path.join(m["decision"]["python"], "..", "lib"))
     import laya                                       # noqa: E402
     agent = laya.load(m["decision"]["local_dir"])
-    texts = [r.get("state", {}).get("text") or json.dumps(r.get("state", {}), ensure_ascii=False)
-             + " " + r.get("input", "") for r in rows]
+    texts = []
+    for r in rows:
+        st = r.get("state") or {}
+        state_txt = st.get("text") or json.dumps(st, ensure_ascii=False)
+        texts.append(f"状态：{state_txt}\n请求：{r.get('input', '')}")
     X = embed(agent, texts)
-    X = (X - X.mean(axis=0)) / (X.std(axis=0) + 1e-6)
+    mu, sd = X.mean(axis=0), X.std(axis=0) + 1e-6
+    X = (X - mu) / sd
     y = np.array([LABELS.index(r["expected"]["verdict"]) for r in rows])
+    groups = [group_of(r) for r in rows]
     W, b = fit_head(X, y)
-    acc = loo(X, y)
+    acc, n_eval = loo_grouped(X, y, groups)
     res = {"ok": True, "kind": "linear-head-on-frozen-laya", "n": len(rows),
-           "dim": int(X.shape[1]), "loo_accuracy": round(float(acc), 3),
+           "n_groups": len(set(groups)), "dim": int(X.shape[1]),
+           "loo_group_accuracy": round(float(acc), 3), "n_eval": n_eval,
            "labels": LABELS, "auto_promote": False,
-           "note": "冻结编码器 + 线性头，非官方 RL 微调；样本少，只证明管线可跑。"}
-    print(json.dumps(res, ensure_ascii=False, indent=1))
+           "note": ("冻结编码器 + 线性头；留一组交叉验证。"
+                    "这不是 Laya 官方 RL 微调，也不改共享权重；"
+                    "样本少，只证明管线可跑，不构成能力或泛化保证。")}
+    print(json.dumps({k: v for k, v in res.items() if k != "note"}, ensure_ascii=False, indent=1))
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    json.dump({**res, "W": W.tolist(), "b": b.tolist()}, open(OUT, "w", encoding="utf-8"),
-              ensure_ascii=False)
-    print("候选写入", OUT)
+    json.dump({**res, "mean": mu.tolist(), "std": sd.tolist(),
+               "W": W.tolist(), "b": b.tolist()},
+              open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
+    print("候选写入", OUT, "（不会自动替换运行中的权重）")
     return 0
 
 
