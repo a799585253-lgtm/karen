@@ -109,9 +109,7 @@ def _semantic_frame(text: str, model: dict | None = None) -> dict:
                 owner, owner_basis = mo, "model"
     elif permission:
         kind = "permission"
-        mo = model.get("owner")
-        owner = mo if mo in _OWNER_ZH and mo != "unknown" else "karen"
-        owner_basis = "model" if owner != "karen" else "role"
+        owner, owner_basis = "karen", "role"
 
     if public_q or undecided:
         visibility, visibility_basis = "unknown", "uncertain"
@@ -134,6 +132,8 @@ def _semantic_frame(text: str, model: dict | None = None) -> dict:
     mk = model.get("object_kind")
     if kind == "other" and mk in ("private_note", "document", "permission", "project", "other", "unknown"):
         kind = mk
+    if kind == "permission":
+        visibility, visibility_basis = "unknown", "unknown"
 
     return {"owner": owner, "object_kind": kind, "visibility": visibility,
             "owner_basis": owner_basis, "visibility_basis": visibility_basis,

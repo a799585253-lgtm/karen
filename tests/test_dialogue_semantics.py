@@ -629,6 +629,7 @@ def t_permission_reexpression():
 def t_frame_invariants():
     cases = [
         ("你自己的私人笔记", "karen", "private_note", "private"),
+        ("更多权限", "karen", "permission", "unknown"),
         ("我的私人笔记不公开", "user", "private_note", "private"),
         ("不是公开材料，是我自己的私人笔记", "user", "private_note", "private"),
         ("这份资料是否公开，我还没决定", "unknown", "other", "unknown"),
