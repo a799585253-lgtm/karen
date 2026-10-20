@@ -119,7 +119,12 @@ def recent_turns(store, limit: int = 8) -> list[dict]:
             p = json.loads(r["payload"])
         except Exception:                                # noqa: BLE001
             continue
-        text = (p.get("text") or "").strip()
+        if not isinstance(p, dict):
+            continue
+        text = p.get("text")
+        if not isinstance(text, str):
+            continue
+        text = text.strip()
         if not text or event_private(store.conn, p):
             continue
         out.append({"role": "user" if r["kind"] == "user_message" else "karen",

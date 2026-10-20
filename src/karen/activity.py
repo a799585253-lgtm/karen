@@ -122,7 +122,7 @@ def recent(store, projects=None, *, limit: int = 8) -> list[dict]:
 
 
 def _bigrams(s: str) -> set[str]:
-    s = re.sub(r"\s+", "", s or "")
+    s = re.sub(r"\s+", "", str(s or ""))
     return {s[i:i + 2] for i in range(max(0, len(s) - 1)) if s[i:i + 2]}
 
 

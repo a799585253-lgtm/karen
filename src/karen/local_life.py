@@ -556,17 +556,21 @@ class LocalChat:
             if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             if r["kind"] == "user_message":
-                t = (p.get("text") or "").strip()
+                t = p.get("text")
+                if not isinstance(t, str):
+                    continue
+                t = t.strip()
                 if t:
                     out.append({"role": "user", "id": r["id"], "text": t[:80]})
             else:
-                m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
-                if not m or self._meta_private(m):
+                m = p.get("meta")
+                if not isinstance(m, dict) or not m or self._meta_private(m):
                     continue
-                if m.get("topic") or m.get("position"):
+                topic = m.get("topic") if isinstance(m.get("topic"), str) else ""
+                pos = m.get("position") if isinstance(m.get("position"), str) else ""
+                if topic or pos:
                     out.append({"role": "karen", "id": r["id"],
-                                "topic": (m.get("topic") or "")[:50],
-                                "position": (m.get("position") or "")[:80],
+                                "topic": topic[:50], "position": pos[:80],
                                 "stance": m.get("stance") or ""})
         return out
 
@@ -581,7 +585,10 @@ class LocalChat:
                 continue
             if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
-            text = (p.get("text") or "").strip()
+            text = p.get("text")
+            if not isinstance(text, str):
+                continue
+            text = text.strip()
             if text:
                 return int(row["id"]), text
         return None
@@ -604,7 +611,10 @@ class LocalChat:
             m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
             if m and self._meta_private(m):
                 continue
-            text = (p.get("text") or "").strip()
+            text = p.get("text")
+            if not isinstance(text, str):
+                continue
+            text = text.strip()
             if text:
                 return int(row["id"]), text
         return None

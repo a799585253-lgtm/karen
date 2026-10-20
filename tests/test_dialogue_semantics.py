@@ -598,6 +598,8 @@ def t_private_history_filtered():
                         {"text": "引用外壳", "meta": {"topic": "QUOTE_LAUNDER",
                                                   "position": "QUOTE_LAUNDER",
                                                   "quote_event": priv_u}})
+        rt.store.append("user_message", "user", "human_testimony",
+                        {"text": 12345})
         cur = rt.store.conn.execute(
             "SELECT MAX(id) m FROM events").fetchone()["m"]
         facts = chat._dialog_facts(cur)
