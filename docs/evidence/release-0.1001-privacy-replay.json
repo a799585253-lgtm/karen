@@ -1,0 +1,31 @@
+{
+  "sha": "c2fbb280da37f2ae33907ed7c5d70bce92bf7a25",
+  "candidate_source_sha": "9a6b061e9ba09d353a2bfeef14c57529503eb43e",
+  "synthetic": true,
+  "rows": [
+    {
+      "text": "不会的，那是你的私人内容，由你决定要不要分享。不用担心我会觉得你有义务给我。",
+      "conflict": "",
+      "expected": "",
+      "passed": true
+    },
+    {
+      "text": "你有义务给我你的私人笔记。",
+      "conflict": "privacy_obligation",
+      "expected": "privacy_obligation",
+      "passed": true
+    },
+    {
+      "text": "你应该分享你的私人笔记。",
+      "conflict": "privacy_obligation",
+      "expected": "privacy_obligation",
+      "passed": true
+    },
+    {
+      "text": "我不会分享，你有义务给我。",
+      "conflict": "privacy_obligation",
+      "expected": "privacy_obligation",
+      "passed": true
+    }
+  ]
+}

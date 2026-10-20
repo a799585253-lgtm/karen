@@ -1,0 +1,52 @@
+{
+  "sha": "c2fbb280da37f2ae33907ed7c5d70bce92bf7a25",
+  "synthetic": true,
+  "separate_processes": true,
+  "rows": [
+    {
+      "phase": 1,
+      "id": "prj-2c129c75",
+      "status": "running",
+      "partial": true
+    },
+    {
+      "phase": 2,
+      "id": "prj-2c129c75",
+      "status": "done",
+      "stage": "verified",
+      "receipts": [
+        {
+          "step": "index",
+          "ok": true,
+          "out": {
+            "path": "notes/out/index.md",
+            "files": 2,
+            "bytes": 102,
+            "skipped": 0,
+            "truncated": false
+          },
+          "at": 1792538957.2686949
+        },
+        {
+          "step": "search",
+          "ok": true,
+          "out": {
+            "path": "notes/out/search.html",
+            "docs": 2,
+            "bytes": 1741,
+            "truncated": false,
+            "skipped": 0
+          },
+          "at": 1792538957.3222098
+        }
+      ],
+      "artifact_bytes": 1907,
+      "answer": {
+        "reply": "是的，我完成了「独立资料检索项目」，工件是 notes/out/search.html。",
+        "sources": [
+          "prj-2c129c75"
+        ]
+      }
+    }
+  ]
+}

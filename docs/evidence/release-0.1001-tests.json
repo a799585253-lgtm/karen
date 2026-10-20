@@ -1,0 +1,113 @@
+{
+  "version": "0.1001",
+  "application_baseline_sha": "c2fbb280da37f2ae33907ed7c5d70bce92bf7a25",
+  "release_changes": "version metadata, README, release notes and audit evidence only",
+  "rows": [
+    {
+      "test": "test_resident.py",
+      "exit": 0,
+      "summary": "62/62 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_dialogue_semantics.py",
+      "exit": 0,
+      "summary": "111/111 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_local_life.py",
+      "exit": 0,
+      "summary": "8/8 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_project_entry.py",
+      "exit": 0,
+      "summary": "14/14 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_workbench.py",
+      "exit": 0,
+      "summary": "9/9 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_workbench_boundary.py",
+      "exit": 0,
+      "summary": "13/13 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_training_data.py",
+      "exit": 0,
+      "summary": "5/5 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_payload.py",
+      "exit": 0,
+      "summary": "8/8 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_continuous.py",
+      "exit": 0,
+      "summary": "15/15 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_will.py",
+      "exit": 0,
+      "summary": "17/17 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_verify.py",
+      "exit": 0,
+      "summary": "19/19 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_web.py",
+      "exit": 0,
+      "summary": "15/15 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_localgen.py",
+      "exit": 0,
+      "summary": "10/10 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_ui_render.py",
+      "exit": 0,
+      "summary": "2/2 passed",
+      "failures": [],
+      "stderr": ""
+    },
+    {
+      "test": "test_training_prep.py",
+      "exit": 0,
+      "summary": "19/19 passed",
+      "failures": [],
+      "stderr": ""
+    }
+  ],
+  "total": 327
+}

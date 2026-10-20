@@ -1,0 +1,43 @@
+{
+  "sha": "c2fbb280da37f2ae33907ed7c5d70bce92bf7a25",
+  "synthetic": true,
+  "rows": [
+    {
+      "name": "私人来源外壳被判私有",
+      "passed": true,
+      "evidence": {}
+    },
+    {
+      "name": "原话排除私人来源且保留完整尾部",
+      "passed": true,
+      "evidence": {
+        "reply": "你刚才说的是：“公开的完整原话甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲完整尾部”",
+        "quote_role": "user",
+        "quote_event": 3,
+        "quality": "grounded_quote",
+        "grounded": true
+      }
+    },
+    {
+      "name": "真实 quote_event 元信息也过滤",
+      "passed": true,
+      "evidence": {}
+    },
+    {
+      "name": "陌生项目不认领无关成果",
+      "passed": true,
+      "evidence": {
+        "reply": "记录里没有对应项目，我不把无关成果算成自己的。",
+        "sources": []
+      }
+    },
+    {
+      "name": "空记录不编成果",
+      "passed": true,
+      "evidence": {
+        "reply": "记录里没有可核对的实际活动，我不编。",
+        "sources": []
+      }
+    }
+  ]
+}
