@@ -23,7 +23,7 @@ INTENTS = ("chat", "work", "correct", "revoke", "question")
 DISCOURSES = ("chat", "question", "hypothetical", "quotation",
               "evaluation", "request")
 PURPOSES = ("identity_pref", "autonomy_plan", "companionship", "recall",
-            "ownership", "evaluation", "rule_change", "explanation",
+            "activity_query", "ownership", "evaluation", "rule_change", "explanation",
             "smalltalk", "execute", "boundary", "state_query", "relationship",
             "permission", "privacy", "other")
 REFERENCES = ("current", "previous_topic", "previous_statement",

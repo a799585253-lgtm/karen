@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+from . import activity as activity_mod
+
 
 def _interest_name(i: dict) -> str:
     return (i.get("object") or i.get("object_id") or i.get("text")
@@ -28,6 +30,16 @@ def _frame_label(frame: dict) -> str:
     return (f"所有者={_OWNER_ZH.get(frame.get('owner'), '未确定')}；"
             f"对象={frame.get('object_kind', 'other')}；"
             f"可见性={frame.get('visibility', 'unknown')}")
+
+
+_ACTIVITY = re.compile(
+    r"((刚才|刚刚|最近|今天).{0,10}(做|干|完成|整理|弄|写|处理|忙|生成|建|跑)|"
+    r"(做了什么|干了什么|完成什么|整理了什么)|"
+    r"工作资料.{0,12}(整理|做|完成)|项目.{0,12}(完成|做|进展)|"
+    r"(是不是你|是你).{0,12}(做|整理|完成)|你(?:做|整理|完成)的)")
+_QUOTE = re.compile(
+    r"(原话|上一句|上一句话|刚才那句话|说了什么|我问你什么|"
+    r"你刚才说|我刚才说|你刚才(?:的)?回答|你的原话|我的原话|引用)")
 
 
 def _match_failure(text: str, failures: list[dict]) -> dict | None:
@@ -126,8 +138,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["假设不等于已发生"]
         needs = ["affect_words"]
 
-    elif act == "quotation" and (purpose == "recall" or re.search(
-            r"(刚才|原话|上一句|我说了什么|前面我说)", blob)):
+    elif act == "quotation" and (purpose == "recall" or _QUOTE.search(blob)):
         stance = "recall_recent"
         position = "我按当前这句之前的实际发言原样说，不把现在的问句当证据。"
         basis = ["按事件 id 取当前这句之前的用户发言"]
@@ -138,6 +149,24 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         position = "那是别人说的，不是我经历的事实；我要看具体指哪件事。"
         basis = ["转述不等于用户此刻的评价"]
         needs = ["affect_words"]
+
+    elif (purpose == "activity_query" or (
+            _ACTIVITY.search(text or "") and not _QUOTE.search(text or ""))) \
+            and purpose != "evaluation" and act != "evaluation_actual" \
+            and not re.search(r"((想|打算|计划|准备).{0,4}(做|干|折腾)|想做的事|想做什么)",
+                              text or "") \
+            and not re.search(r"(很差|做得差|做的差|不行|不错|很好|失望|评价|"
+                              r"只想聊|陪我|不想干活|不想工作|聊会儿)", text or ""):
+        facts = activity_mod.recent(store, projects, limit=8)
+        stance = "report_activity"
+        if facts:
+            position = ("我只按真实公开记录说做过什么；完成、进行中、失败和等待要分开，"
+                        "计划或兴趣不算已经做过。")
+            basis = [f"公开活动/项目/回执 {len(facts)} 条"]
+        else:
+            position = "记录里没有可核对的实际活动；我不拿计划、兴趣或编出来的经历顶替。"
+            basis = ["公开活动记录为空"]
+        needs = ["activity"]
 
     elif purpose == "boundary" or re.search(r"(没让你|不用你|别催|不要催|不是让你)", blob):
         stance = "acknowledge_boundary"

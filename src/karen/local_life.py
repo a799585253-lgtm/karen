@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-from . import flows, payload, planner, resident, talk_judge, verify_work, will
+from . import activity, flows, payload, planner, resident, talk_judge, verify_work, will
 from .talk import Talker, _parse
 
 SYSTEM = ("你是凯伦，在本机长期生活的一个对话对象。说话具体、简短、平常，不表演情绪，也不刻意讨好。"
@@ -67,6 +67,9 @@ def _semantic_frame(text: str, model: dict | None = None) -> dict:
         r"(私人笔记|私人文件|私人资料|私密(?:笔记|文件|资料)?|说明书|文档|笔记|文件|资料)", t))
     permission = bool(re.search(
         r"(权限|授权|批准|更多目录|token|工具权限|访问范围|资源审批|申请权)", t))
+    work_object = bool(re.search(
+        r"(工作资料|项目|索引|回执|工件|检索页|工作区)", t)) and not bool(
+            re.search(r"(私人|私密|我的笔记|你的笔记|私人文件)", t))
 
     public_q = bool(re.search(
         r"(?:是否|是不是|会不会|有没有).{0,6}公开|公开.{0,6}(?:吗|么|呢)|公开与否", t))
@@ -83,6 +86,11 @@ def _semantic_frame(text: str, model: dict | None = None) -> dict:
     kind = "other"
     if objects:
         first = objects[0]
+        if work_object:
+            # “工作资料/项目/索引/回执”是工作事实，不因模型猜成私人笔记就改语义。
+            return {"owner": "unknown", "object_kind": "other", "visibility": "unknown",
+                    "owner_basis": "unknown", "visibility_basis": "unknown",
+                    "conflict": False}
         kind = ("private_note" if re.search(r"(笔记|私人文件|私人资料|私密)", first.group(1))
                 else "document" if re.search(r"(说明书|文档)", first.group(1)) else "other")
         owners = []
@@ -144,6 +152,36 @@ def _frame_label(frame: dict) -> str:
     return (f"所有者={_OWNER_ZH.get(frame.get('owner'), '未确定')}；"
             f"对象={frame.get('object_kind', 'other')}；"
             f"可见性={frame.get('visibility', 'unknown')}")
+
+
+_QUOTE_QUERY = re.compile(
+    r"(原话|上一句|上一句话|刚才那句话|说了什么|我问你什么|"
+    r"你刚才说|我刚才说|你刚才(?:的)?回答|你的原话|我的原话|引用)")
+_ACTIVITY_QUERY = re.compile(
+    r"((刚才|刚刚|最近|今天).{0,10}(做|干|完成|整理|弄|写|处理|忙|生成|建|跑)|"
+    r"(做了什么|干了什么|完成什么|整理了什么)|"
+    r"工作资料.{0,12}(整理|做|完成)|项目.{0,12}(完成|做|进展)|"
+    r"(是不是你|是你).{0,12}(做|整理|完成)|你(?:做|整理|完成)的)")
+_AUTONOMY_QUERY = re.compile(
+    r"((下一步|接下来|之后|最近|这阵子).{0,10}(想|打算|计划|做什么|折腾|干)|"
+    r"想做什么|想做的事)")
+
+
+def _is_quote_query(text: str) -> bool:
+    return bool(_QUOTE_QUERY.search(text or ""))
+
+
+def _is_activity_query(text: str) -> bool:
+    if re.search(r"(很差|做得差|做的差|不行|不错|很好|失望|评价|"
+                 r"只想聊|陪我|不想干活|不想工作|聊会儿)", text or ""):
+        return False
+    if re.search(r"((想|打算|计划|准备).{0,4}(做|干|折腾)|想做的事|想做什么)", text or ""):
+        return False
+    return bool(_ACTIVITY_QUERY.search(text or ""))
+
+
+def _is_autonomy_query(text: str) -> bool:
+    return bool(_AUTONOMY_QUERY.search(text or ""))
 
 
 class LocalChat:
@@ -605,7 +643,7 @@ class LocalChat:
         return "unknown", None
 
     def _grounded_quote(self, text: str, uid: int) -> dict | None:
-        if not re.search(r"(原话|刚才|上一句|说了什么|我问你什么|你刚才)", text):
+        if not _is_quote_query(text):
             return None
         role, got = self._quote_source(text, uid)
         if role == "unknown":
@@ -659,6 +697,24 @@ class LocalChat:
             got = self._previous_user_event(uid) if uid else None
             parts.append("可核对的原话（当前问题不是证据）：\n"
                          + (f"[事件{got[0]}] {got[1][:80]}" if got else "（没有更早的公开发言）"))
+        if "activity" in needs:
+            facts = activity.recent(self.rt.store, self.projects, limit=8)
+            lines = []
+            for f in facts:
+                src = (f"事件{f['source_event']}" if f.get("source_event")
+                       else f"项目{f['source_project']}" if f.get("source_project")
+                       else f"动作{f['source_action']}" if f.get("source_action")
+                       else "来源未标")
+                bits = [f"{src} [{f.get('kind')}/{f.get('status') or 'done'}] {f.get('text','')}"]
+                if f.get("artifact"):
+                    bits.append(f"工件={f['artifact']}")
+                if f.get("receipt"):
+                    bits.append(f"回执={f['receipt']}")
+                if f.get("next_steps"):
+                    bits.append("下一步=" + "；".join(f["next_steps"][:2]))
+                lines.append("- " + "；".join(bits))
+            parts.append("真实公开活动/项目/回执（完成、进行中、失败、等待分开；"
+                         "计划不算已完成）：\n" + ("\n".join(lines) or "（没有可核对的实际活动）"))
         if "records" in needs:
             parts.append("真实记录：\n" + self._records_text()
                          + "\n消息保存事实：每轮消息会写进本机历史，但普通聊天不构成永久约定。")
@@ -736,7 +792,7 @@ class LocalChat:
             'discourse 取值：chat / question / hypothetical / quotation / evaluation / request\n'
             'need 取值：chat / help / none\n'
             "purpose 只填一个：identity_pref（名字/身份偏好）、autonomy_plan（她自己接下来想做什么）、"
-            "companionship（想聊/陪伴）、recall（问刚才/原话）、ownership（谁答应/谁的约定）、"
+            "companionship（想聊/陪伴）、recall（明确问原话/上一句）、activity_query（问实际做过的事/项目进展/回执）、ownership（谁答应/谁的约定）、"
             "evaluation（对凯伦的真实评价）、rule_change（立/改/撤销规则）、explanation（为什么/解释）、"
             "state_query（问她当前心情/情绪/状态）、relationship（关心/关系互动）、"
             "permission（新增目录/token/工具权限的审批）、privacy（私人内容是否分享）、"
@@ -815,7 +871,9 @@ class LocalChat:
                 purpose = "companionship"
             elif re.search(r"(最近|这阵子).{0,6}(琢磨|折腾|想做|打算|忙什么|干什么)", text):
                 purpose = "autonomy_plan"
-            elif re.search(r"(刚才|原话|上一句|我说了什么|前面我说)", text):
+            elif _is_activity_query(text):
+                purpose = "activity_query"
+            elif _is_quote_query(text):
                 purpose = "recall"
             elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
                 purpose = "ownership"
@@ -840,7 +898,9 @@ class LocalChat:
             purpose = "rule_change"
         elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
             purpose = "ownership"
-        elif re.search(r"(刚才|原话|上一句|我说了什么|前面我说)", text) \
+        elif _is_activity_query(text):
+            purpose = "activity_query"
+        elif _is_quote_query(text) \
                 and not re.search(r"(名字|称呼)", text):
             purpose = "recall"
             u["reference"] = "previous_statement"
@@ -859,6 +919,22 @@ class LocalChat:
                 purpose = "privacy"
             elif fr.get("object_kind") == "permission":
                 purpose = "permission"
+        if u["intent"] not in ("correct", "revoke") and _is_activity_query(text) \
+                and not _is_quote_query(text):
+            purpose = "activity_query"
+        elif u["intent"] not in ("correct", "revoke") and _is_autonomy_query(text) \
+                and not _is_quote_query(text):
+            purpose = "autonomy_plan"
+        if purpose in ("activity_query", "autonomy_plan") \
+                and not re.search(r"(私人|私密|笔记|文件|分享|私人内容)", text):
+            fr = {"owner": "unknown", "object_kind": "other", "visibility": "unknown",
+                  "owner_basis": "unknown", "visibility_basis": "unknown", "conflict": False}
+            u["frame"] = fr
+            u["owner"], u["object_kind"], u["visibility"] = "unknown", "other", "unknown"
+            u["owner_basis"], u["visibility_basis"] = "unknown", "unknown"
+            u["reference"] = "current"
+            if purpose == "autonomy_plan":
+                u["topic"] = "自己的下一步"
         u["purpose"] = purpose
         u["topic"] = (u.get("topic") or u.get("focus") or text)[:60]
         u["reference"] = u.get("reference") or "current"
@@ -1151,13 +1227,19 @@ class LocalChat:
                 u["purpose"] = "relationship"
             elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
                 u["purpose"] = "ownership"
-            elif re.search(r"(刚才|原话|上一句|我说了什么)", text) \
+            elif _is_activity_query(text):
+                u["purpose"] = "activity_query"
+            elif _is_quote_query(text) \
                     and not re.search(r"(名字|称呼)", text):
                 u["purpose"] = "recall"
             elif re.search(r"(没让你|不用你|别催|不要催|不是让你)", text):
                 u["purpose"] = "boundary"
             elif re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作)", text):
                 u["purpose"] = "companionship"
+            if _is_activity_query(text) and not _is_quote_query(text):
+                u["purpose"] = "activity_query"
+            elif _is_autonomy_query(text) and not _is_quote_query(text):
+                u["purpose"] = "autonomy_plan"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
         req_clause = bool(re.search(
             r"(帮我|替我|麻烦你|能不能|可以帮我|做一个|写一|建个|建立|去重|"
@@ -1170,6 +1252,7 @@ class LocalChat:
         # “帮我建立索引/给你看/检索”不是现实请求。混合句若确有现实请求，
         # 本轮先按协商处理，不凭一个请求词直接落项目。
         hard_non_exec = (u.get("discourse") in ("hypothetical", "quotation")
+                         or u.get("purpose") == "activity_query"
                          or u.get("owner") == "unknown" and u.get("purpose") == "privacy")
         exec_allowed = bool((req_clause or arithmetic) and not neg_exec and not hard_non_exec)
         if u["intent"] == "work" and not exec_allowed:
@@ -1204,8 +1287,47 @@ class LocalChat:
             if re.search(r"(记录|记住|记得|约定|永久)", text):
                 j["needs"].append("records")
 
+        # 活动查询直接按公开项目/动作/回执回答，不让 NLG 把计划或旧演示说成做过。
+        if u["intent"] in ("chat", "question") \
+                and (u.get("purpose") == "activity_query" or j.get("stance") == "report_activity"):
+            facts = activity.recent(self.rt.store, self.projects, limit=8)
+            ans = activity.answer(text, facts)
+            reply = ans["reply"]
+            meta = {"topic": "实际近期活动", "stance": "report_activity",
+                    "position": reply, "purpose": "activity_query",
+                    "source_event": uid,
+                    "activity_sources": ans.get("sources") or [],
+                    "frame": u.get("frame") or {},
+                    "raw_reply": None, "reexpressed_reply": "",
+                    "repair_attempts": 0,
+                    "expression_quality": "grounded_activity"}
+            self.rt.store.append(
+                "assistant_message", "karen", "self_report",
+                {"text": reply, "intent": u["intent"],
+                 "decision": f"grounded_activity：{len(facts)} 条公开记录",
+                 "meta": meta}, episode="talk")
+            return {"reply": reply, "intent": u["intent"],
+                    "decision": f"grounded_activity：{len(facts)} 条公开记录",
+                    "work": None, "seconds": 0.0, "local": True,
+                    "repair": "", "raw_reply": None,
+                    "reexpressed_reply": "", "repair_attempts": 0,
+                    "expression_quality": "grounded_activity",
+                    "grounded_activity": True,
+                    "activity_sources": ans.get("sources") or [],
+                    "u": {"discourse": u.get("discourse"),
+                          "purpose": u.get("purpose"),
+                          "topic": u.get("topic"),
+                          "reference": u.get("reference"),
+                          "focus": u.get("focus"), "need": u.get("need"),
+                          "owner": u.get("owner"),
+                          "object_kind": u.get("object_kind"),
+                          "visibility": u.get("visibility"),
+                          "judge_focus": j.get("focus_used"),
+                          "stance": "report_activity"}}
+
         # 纯原话查询直接引用公开事件；不再让 NLG 重写一遍原话。
         if u["intent"] in ("chat", "question") \
+                and _is_quote_query(text) \
                 and (u.get("purpose") == "recall" or j.get("stance") == "recall_recent"):
             quote = self._grounded_quote(text, uid)
             if quote:

@@ -22,7 +22,7 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core, metering, spend as ledger, payload
+from . import core, metering, spend as ledger, payload, activity as activity_mod
 from .runtime import Runtime
 
 MAX_BODY = 32 * 1024
@@ -647,46 +647,6 @@ class Hub:
                 break
         return out
 
-    def _public_activity_rows(self, con, limit: int = 8) -> list[dict]:
-        """活动投影同样复用 event_private；私人 notice 不进入公开活动。"""
-        out: list[dict] = []
-        seen: set[int] = set()
-        before = None
-        while len(out) < limit:
-            q = ("SELECT id, occurred_at, payload FROM events"
-                 " WHERE ((kind='observation' AND producer='world')"
-                 "    OR (kind='notice' AND json_extract(payload,'$.kind') IN"
-                 "        ('project','project_done','project_failed','choose')))")
-            args: list = []
-            if before is not None:
-                q += " AND id<?"
-                args.append(before)
-            q += " ORDER BY id DESC LIMIT 80"
-            rows = list(con.execute(q, args))
-            if not rows:
-                break
-            for r in rows:
-                eid = int(r["id"])
-                if eid in seen:
-                    continue
-                seen.add(eid)
-                try:
-                    p = json.loads(r["payload"])
-                except Exception:                    # noqa: BLE001
-                    continue
-                if not isinstance(p, dict) or payload.event_private(con, p):
-                    continue
-                text = p.get("text")
-                if not isinstance(text, str) or not text.strip():
-                    continue
-                out.append({"at": r["occurred_at"], "text": text})
-                if len(out) >= limit:
-                    break
-            before = int(rows[-1]["id"])
-            if len(rows) < 80:
-                break
-        return out
-
     # ------------------------------------------------------------ reads
     def snapshot(self) -> dict:
         paused = stopped = False
@@ -699,7 +659,7 @@ class Hub:
                 meta = {r["key"]: r["value"] for r in con.execute("SELECT key,value FROM meta")}
                 paused = meta.get("paused") == "1"
                 stopped = meta.get("stopped") == "1"
-                activity = self._public_activity_rows(con, 8)
+                activity = activity_mod.recent(con, getattr(self, "projects", None), limit=8)
                 messages = self._public_message_rows(con, 40)
                 counts = {
                     "interests": con.execute("SELECT COUNT(*) c FROM interests").fetchone()["c"],

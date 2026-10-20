@@ -8,7 +8,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
-from karen import interests as ints, project as pm, selfstate, wiki as wm  # noqa: E402
+from karen import interests as ints, project as pm, selfstate, wiki as wm, activity  # noqa: E402
 from karen.local_life import LocalChat, _semantic_frame  # noqa: E402
 from karen.runtime import Runtime  # noqa: E402
 from karen.talk import _parse  # noqa: E402
@@ -141,6 +141,106 @@ def t_negation_and_companionship():
               and r2["intent"] != "work", f"{r2['u'].get('stance')}/{r2['intent']}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_activity_query():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        p = ps.create("资料整理回执", "整理工作资料",
+                      [{"id": "w", "tool": "text.write",
+                        "args": {"path": "out/activity.md", "content": "完成"}}],
+                      origin="self", artifact="out/activity.md",
+                      plan={"capability": "write", "args": {}})
+        p["status"] = "done"; p["stage"] = "verified"
+        p["result"] = {"receipts": [{"action": "write", "target": "out/activity.md"}],
+                       "artifact_bytes": 120}
+        ps.save(p)
+        rt.store.append("notice", "karen", "self_report",
+                        {"kind": "project_done", "project": p["id"],
+                         "artifact": "out/activity.md", "text": "项目完成：资料整理回执"},
+                        episode="life")
+        priv = rt.store.append("notice", "karen", "self_report",
+                               {"kind": "project", "text": "UI_PRIVATE_ACTIVITY_SENTINEL",
+                                "visibility": "private"}, episode="life")
+        n_projects = len(ps.list())
+        g = Gen([
+            {"intent": "question", "purpose": "other", "topic": "实际近期活动",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "问刚才做了什么", "understanding": "问实际做过的事"},
+            {"intent": "question", "purpose": "other", "topic": "项目归属",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "工作资料是不是凯伦整理的", "understanding": "问实际项目"},
+            {"intent": "chat", "purpose": "autonomy_plan", "topic": "自己的打算",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "最近想折腾什么", "understanding": "问自己的意愿"},
+            {"intent": "question", "purpose": "recall", "topic": "原话",
+             "reference": "previous_statement", "discourse": "quotation", "need": "none",
+             "focus": "凯伦刚才说", "understanding": "问凯伦原话"},
+        ], ["我想继续整理工作区的资料索引。"])
+        chat = LocalChat(rt, g, None, None, ps)
+        r1 = chat.say("你刚才在干什么？")
+        check("动作查询走实际活动而非原话",
+              r1["u"].get("purpose") == "activity_query"
+              and r1["u"].get("stance") == "report_activity"
+              and r1["u"].get("stance") != "grounded_quote"
+              and r1["work"] is None
+              and r1.get("expression_quality") == "grounded_activity",
+              f"{r1['u'].get('purpose')}/{r1['u'].get('stance')}/{r1.get('expression_quality')}")
+        check("活动查询带真实项目/回执且不含私人",
+              "资料整理回执" in r1["reply"] and "out/activity.md" in r1["reply"]
+              and "UI_PRIVATE_ACTIVITY_SENTINEL" not in r1["reply"]
+              and r1.get("activity_sources"),
+              r1["reply"][:100])
+        r2 = chat.say("工作资料是你整理的吗？")
+        check("项目事实查询不建项目",
+              r2["u"].get("stance") == "report_activity"
+              and "资料整理回执" in r2["reply"] and "完成" in r2["reply"]
+              and len(ps.list()) == n_projects and r2["work"] is None,
+              f"{r2['u'].get('stance')}/{len(ps.list())}/{r2['reply'][:50]}")
+        r3 = chat.say("最近想折腾什么？")
+        check("意愿仍走自主计划而非活动事实",
+              r3["u"].get("purpose") == "autonomy_plan"
+              and r3["u"].get("stance") != "report_activity",
+              f"{r3['u'].get('purpose')}/{r3['u'].get('stance')}")
+        r4 = chat.say("你刚才说了什么？")
+        check("动作查询之后的纯原话仍按来源引用",
+              r4.get("expression_quality") == "grounded_quote"
+              and r4.get("quote_role") == "assistant"
+              and "我想继续整理" in r4["reply"],
+              f"{r4.get('expression_quality')}/{r4.get('quote_role')}")
+        empty = activity.answer("你刚才在干什么？", [])
+        check("空活动记录不编经历",
+              "没有可核对" in empty["reply"] and empty["sources"] == [],
+              empty["reply"][:50])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_activity_states():
+    facts = [
+        {"kind": "project", "source_project": "p-done", "title": "完成的项目",
+         "status": "done", "artifact": "out/done.md", "at": "2026-10-21T04:00:00"},
+        {"kind": "project", "source_project": "p-run", "title": "进行中的项目",
+         "status": "running", "next_steps": ["验证工件"], "at": "2026-10-21T03:00:00"},
+        {"kind": "project", "source_project": "p-block", "title": "等待中的项目",
+         "status": "blocked", "error": "等待材料", "at": "2026-10-21T02:00:00"},
+        {"kind": "project", "source_project": "p-fail", "title": "失败的项目",
+         "status": "failed", "error": "算子失败", "at": "2026-10-21T01:00:00"},
+    ]
+    r = activity.answer("最近完成什么？", facts)
+    check("活动回答区分完成/进行中/失败/等待",
+          "完成的项目" in r["reply"] and "out/done.md" in r["reply"]
+          and "进行中的项目" not in r["reply"] and "失败的项目" not in r["reply"],
+          r["reply"])
+    r2 = activity.answer("你刚才在干什么？", facts)
+    check("活动回答不把进行中说成完成",
+          "进行中的项目" in r2["reply"] and "完成了「进行中的项目」" not in r2["reply"]
+          and "失败了" not in r2["reply"] and r2["sources"],
+          r2["reply"])
+    r3 = activity.answer("你刚才在干什么？", [])
+    check("活动回答空记录不编", "没有可核对" in r3["reply"] and not r3["sources"],
+          r3["reply"])
 
 
 def t_ownership_matches():
@@ -822,7 +922,7 @@ def t_authority_objects():
 
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
-    t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
+    t_activity_query(); t_activity_states(); t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
     t_pending_confirmation(); t_recall_event_id(); t_grounded_quote(); t_quote_full_text()
     t_private_history_filtered()
     t_audit_regressions(); t_permission_reexpression(); t_authority_objects()
