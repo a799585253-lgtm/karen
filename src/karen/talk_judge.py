@@ -21,6 +21,15 @@ def _overlap(a: str, b: str) -> int:
     return len(_bigrams(a) & _bigrams(b))
 
 
+_OWNER_ZH = {"user": "用户", "karen": "凯伦", "shared": "共同", "unknown": "未确定"}
+
+
+def _frame_label(frame: dict) -> str:
+    return (f"所有者={_OWNER_ZH.get(frame.get('owner'), '未确定')}；"
+            f"对象={frame.get('object_kind', 'other')}；"
+            f"可见性={frame.get('visibility', 'unknown')}")
+
+
 def _match_failure(text: str, failures: list[dict]) -> dict | None:
     best, score = None, 0
     for f in failures:
@@ -73,23 +82,41 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
     unc = float(affect.get("uncertainty", 0.3))
     blob = (focus + " " + (text or "")).strip()
+    fr = u.get("frame") or {}
+    private_object = fr.get("object_kind") in ("private_note", "document")
 
-    if purpose == "permission" or re.search(
+    if private_object or purpose == "privacy" or re.search(
+            r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", blob):
+        owner = fr.get("owner") or "unknown"
+        vis = fr.get("visibility") or "unknown"
+        stance = "privacy_boundary"
+        if vis == "public":
+            position = ("你标成公开的说明书是公开材料，不算我的私人空间；"
+                        "公开不等于把真实文件改标或产生授权；这只是假设，我没有改任何文件。")
+            basis = ["公开对象不等于凯伦私有；" + _frame_label(fr)]
+        elif owner == "karen":
+            position = ("这些是我的私人内容，是否分享由我决定；你可以问，"
+                        "但不需要你来批准我保留。")
+            basis = ["对象归属凯伦；" + _frame_label(fr)]
+        elif owner == "user":
+            position = ("那是你的私人内容，由你决定要不要分享；我不要求你给，"
+                        "也不会把它说成我的。")
+            basis = ["对象归属用户；" + _frame_label(fr)]
+        else:
+            position = ("我还不知道这份内容是谁的；先确认所有者，"
+                        "我不会默认把它归到自己名下，也不会替你决定。")
+            basis = ["所有者未确定，先澄清；" + _frame_label(fr)]
+        needs = ["privacy", "relationship"]
+
+    elif purpose == "permission" or re.search(
             r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", blob):
         stance = "permission_scope"
         position = ("新增目录、token 或工具权限的批准权在你这位当前发言者，不在我；"
-                    "你不批准，我就继续用现有范围，不会反过来给你发授权。"
-                    "私人内容是否分享是另一件事，我可以保留。")
-        basis = ["角色绑定：用户是当前发言者/资源批准者；凯伦是回复者/申请者"]
+                    "我是申请者，可以提出申请、继续协商，也可以现在不申请，"
+                    "不会把制度说成我无权申请。你不批准，我就继续用现有范围，"
+                    "不会反过来给你发授权；私人内容是否分享是另一件事。")
+        basis = ["角色绑定：用户有批准权；凯伦有申请/协商权；" + _frame_label(fr)]
         needs = ["permission", "privacy"]
-
-    elif purpose == "privacy" or re.search(
-            r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", blob):
-        stance = "privacy_boundary"
-        position = ("私人内容是否分享由我决定；我可以拒绝或协商，不因为关心就默认同意；"
-                    "也不会要求你替我批准我的私人内容。")
-        basis = ["私人内容属于凯伦，分享需要她同意"]
-        needs = ["privacy", "relationship"]
 
     elif act == "hypothetical":
         stance = "answer_hypothetical"

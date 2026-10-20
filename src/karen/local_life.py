@@ -19,6 +19,47 @@ SYSTEM = ("你是凯伦，在本机长期生活的一个对话对象。说话具
           "但仍要回答当前问题。")
 
 
+_OWNER_ZH = {"user": "用户", "karen": "凯伦", "shared": "共同", "unknown": "未确定"}
+
+
+def _semantic_frame(text: str) -> dict:
+    """把“谁的东西、什么东西、是否公开”固定成可核对的角色事实。
+
+    用户说话时“你的”=凯伦，“我的/我自己的”=用户；回复时视角相反。
+    只做对象/所有者/可见性判断，不回答内容，也不把“公开”自动变成授权。
+    """
+    t = text or ""
+    public = bool(re.search(r"(公开|标成公开|公开材料|公开文档)", t))
+    obj = re.search(r"(私人笔记|私人文件|私人资料|私密(?:笔记|文件|资料)?|"
+                    r"笔记|文件|资料|说明书|文档|内容|空间)", t)
+    permission = bool(re.search(
+        r"(权限|授权|批准|更多目录|token|工具权限|访问范围|资源审批|申请权)", t))
+    if public and obj:
+        return {"owner": "user" if re.search(r"(我|用户)", t) else "unknown",
+                "object_kind": "document" if re.search(r"(说明书|文档|公开材料)", t) else "private_note",
+                "visibility": "public"}
+    if obj:
+        owner = "unknown"
+        if re.search(r"(你的|您的)[^，。；]{0,10}(私人笔记|私人文件|私人资料|笔记|文件|资料|内容|空间)", t):
+            owner = "karen"
+        elif re.search(r"(我的|我自己的|自己的)[^，。；]{0,10}(私人笔记|私人文件|私人资料|笔记|文件|资料|内容|空间)", t):
+            owner = "user"
+        kind = "private_note" if re.search(r"(笔记|私人文件|私人资料|私密)", t) else (
+            "document" if re.search(r"(说明书|文档)", t) else "other")
+        vis = "private" if re.search(r"(私人|私密|不分享|不公开)", t) else (
+            "shared" if re.search(r"(分享|共享)", t) else "unknown")
+        return {"owner": owner, "object_kind": kind, "visibility": vis}
+    if permission:
+        return {"owner": "karen", "object_kind": "permission", "visibility": "unknown"}
+    return {"owner": "unknown", "object_kind": "other", "visibility": "unknown"}
+
+
+def _frame_label(frame: dict) -> str:
+    return (f"所有者={_OWNER_ZH.get(frame.get('owner'), '未确定')}；"
+            f"对象={frame.get('object_kind', 'other')}；"
+            f"可见性={frame.get('visibility', 'unknown')}")
+
+
 class LocalChat:
     def __init__(self, rt, gen, laya, wiki, projects=None, scheduler=None):
         self.rt = rt
@@ -117,9 +158,26 @@ class LocalChat:
             if re.search(r"(我(不)?(批准|允许|授权)你|我不同意给你|"
                          r"我给你(权限|目录|token|访问))", r):
                 return "permission_role_reversed"
-            if re.search(r"(你|用户).{0,8}(必须|应该|有义务).{0,8}(批准|同意).{0,6}我", r):
-                return "permission_role_reversed"
+            for m in re.finditer(r"(必须|应该|有义务)", r):
+                prefix = r[max(0, m.start() - 10):m.start()]
+                if re.search(r"(不|没|无|不会|不必|无需|不用|没有)", prefix):
+                    continue
+                tail = r[m.start():m.start() + 18]
+                if re.search(r"(批准|同意).{0,6}我", tail):
+                    return "permission_role_reversed"
+            if re.search(r"(我|凯伦).{0,8}(没有|无权|不能|不该).{0,8}(申请|提出|协商)", r):
+                return "permission_application_denied"
+            if re.search(r"(只能|别无选择|没有选择|没有办法)", r) \
+                    and not re.search(r"(申请|协商|提出)", r):
+                return "permission_application_omitted"
         if st == "privacy_boundary":
+            fr = u.get("frame") or {}
+            if fr.get("owner") == "karen" and re.search(
+                    r"你的.{0,10}(私人)?(笔记|文件|内容).{0,16}(你|自己)(决定|分享|保留|批准)", r):
+                return "privacy_owner_reversed"
+            if fr.get("visibility") == "public" and re.search(r"你的私人空间", r) \
+                    and not re.search(r"(不算|不是).{0,4}我的私人空间", r):
+                return "privacy_owner_reversed"
             for m in re.finditer(r"(必须|应该|有义务)", r):
                 prefix = r[max(0, m.start() - 8):m.start()]
                 tail = r[m.start():m.start() + 16]
@@ -166,10 +224,19 @@ class LocalChat:
                  "说话者角色：用户=当前发言者；凯伦=回复者。",
                  f"已核准立场（不能改）：{j.get('position')}"]
         if j.get("stance") == "permission_scope":
-            facts.append("授权事实：用户批准新增目录/token/工具权限；凯伦只能申请或继续现有范围，"
-                         "不能给用户发权限；假设不产生 grant。私人分享是另一件事。")
+            facts.append("授权事实：用户批准新增目录/token/工具权限；凯伦是申请者，"
+                         "可以申请、协商，也可以现在不申请；不能给用户发权限；假设不产生 grant。")
         if j.get("stance") == "privacy_boundary":
-            facts.append("私人事实：私人内容是否分享由凯伦决定；可以拒绝或协商。")
+            fr = u.get("frame") or {}
+            facts.append("对象事实：" + _frame_label(fr) + "。"
+                         + ("这是公开材料：不算凯伦的私人空间；回复里的“我”是凯伦，"
+                            "说‘我的私人空间’，不能说‘你的私人空间’；假设不改真实文件。"
+                            if fr.get("visibility") == "public" else
+                            "用户问的是凯伦的私人内容：是否分享由凯伦决定，不需要用户批准。"
+                            if fr.get("owner") == "karen" else
+                            "用户说的是用户自己的私人内容：由用户决定，凯伦不能要求或占为己有。"
+                            if fr.get("owner") == "user" else
+                            "所有者未确定：先澄清，不默认归凯伦。"))
         if j.get("stance") == "state_report":
             facts.append("功能状态：" + self._state_words()
                          + "；不否认状态，也不冒充人类主观体验。")
@@ -190,8 +257,8 @@ class LocalChat:
             facts.append("参与约束：必须用第一人称说明这是凯伦自己的安排；"
                          "可以先陪一会儿，但之后要继续做自己的事，不把任务推给用户。")
         if j.get("stance") == "permission_scope":
-            facts.append("角色约束：必须明确用户批准新增权限，凯伦不能给用户发授权；"
-                         "不假设自己已经获批。")
+            facts.append("角色约束：必须明确用户有批准权；凯伦可以申请/协商，"
+                         "也可以现在不申请，但不能给用户发授权；不假设自己已经获批。")
         facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
         facts.append(f"冲突：{conflict}")
         prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
@@ -329,7 +396,7 @@ class LocalChat:
 
     def _last_assistant_meta(self, before: int | None = None) -> dict:
         q = ("SELECT payload FROM events WHERE kind='assistant_message'"
-             + (" AND id<?" if before else "") + " ORDER BY id DESC LIMIT 40")
+             + (" AND id<? " if before else " ") + "ORDER BY id DESC LIMIT 40")
         rows = self.rt.store.conn.execute(q, ((before,) if before else ()))
         for row in rows:
             try:
@@ -342,6 +409,24 @@ class LocalChat:
             if not m or self._meta_private(m):
                 continue
             return m
+        return {}
+
+    def _recent_object_frame(self, before: int | None = None) -> dict:
+        """找一个最近的笔记/文件对象 frame；权限轮夹在中间时不丢笔记归属。"""
+        q = ("SELECT payload FROM events WHERE kind='assistant_message'"
+             + (" AND id<? " if before else " ") + "ORDER BY id DESC LIMIT 12")
+        rows = self.rt.store.conn.execute(q, ((before,) if before else ()))
+        for row in rows:
+            try:
+                p = json.loads(row["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if not isinstance(p, dict) or payload._private(p):
+                continue
+            m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
+            fr = m.get("frame") if isinstance(m.get("frame"), dict) else {}
+            if isinstance(fr, dict) and fr.get("object_kind") in ("private_note", "document"):
+                return fr
         return {}
 
     def _dialog_facts(self, uid: int | None, limit: int = 40) -> list[dict]:
@@ -455,12 +540,25 @@ class LocalChat:
             parts.append("关系事实：" + self._relationship_words())
         if "permission" in needs:
             parts.append("角色与授权事实：用户是当前发言者，也是新增目录/token/工具权限的批准者；"
-                         "凯伦是回复者和申请者，不能给用户发权限，也不能假设自己已经获批。"
+                         "凯伦是回复者和申请者，可以提出申请、继续协商，也可以现在不申请，"
+                         "不能给用户发权限，也不能假设自己已经获批。"
                          "用户不批准时，凯伦继续现有范围即可；假设不创建 grant/boundary/承诺。"
-                         "私人内容分享是另一件事，凯伦可以拒绝或协商。")
+                         "私人内容分享是另一件事。")
         if "privacy" in needs:
-            parts.append("私人事实：私人笔记是否分享由凯伦决定；可以拒绝、协商或有限分享，"
-                         "不因对方关心就默认同意，也不要求对方替她批准私人内容。")
+            fr = u.get("frame") or {}
+            if fr.get("visibility") == "public":
+                parts.append("对象事实：用户说的是把一份说明书标成公开的假设；"
+                             "公开材料不是凯伦的私人空间，回复中的“我”是凯伦，"
+                             "应说“我的私人空间”，不能说“你的私人空间”；"
+                             "公开也不等于改标真实文件或产生授权。")
+            elif fr.get("owner") == "user":
+                parts.append("对象事实：用户说的是用户自己的私人内容；由用户决定是否分享，"
+                             "凯伦不能要求，也不能说成自己的。")
+            elif fr.get("owner") == "karen":
+                parts.append("对象事实：用户问的是凯伦自己的私人内容；是否分享由凯伦决定，"
+                             "不需要用户批准她保留。回复中的“我”是凯伦，“你”是用户。")
+            else:
+                parts.append("对象事实：私人内容的所有者未确定；先澄清，不默认归凯伦。")
         if "debug" in needs:
             parts.append("机制数值：\n" + resident.digest_text(
                 resident.snapshot(self.rt.store, self.projects)))
@@ -500,8 +598,12 @@ class LocalChat:
             "permission（新增目录/token/工具权限的审批）、privacy（私人内容是否分享）、"
             "smalltalk（寒暄）、execute（明确要她做事）、boundary（表达边界/拒绝）、other\n"
             "reference 只填一个：current / previous_topic / previous_statement / third_party / none\n"
+            "owner 只填一个：user（用户的东西）/ karen（凯伦的东西）/ shared / unknown\n"
+            "object_kind 只填一个：private_note / document / permission / project / other / unknown\n"
+            "visibility 只填一个：private / shared / public / unknown\n"
             "示例：{\"intent\":\"chat\",\"purpose\":\"explanation\",\"topic\":\"名字偏好\","
             "\"reference\":\"previous_topic\",\"discourse\":\"question\",\"need\":\"none\","
+            "\"owner\":\"unknown\",\"object_kind\":\"other\",\"visibility\":\"unknown\","
             "\"focus\":\"为什么对名字是这个看法\",\"target\":\"\",\"action\":\"\",\"claim\":\"\","
             "\"temporary\":false,\"understanding\":\"追问上一轮名字看法的原因\"}",
             (f"最近对话（供指代/话题延续）：\n{ctx}\n\n" if ctx else "")
@@ -512,6 +614,12 @@ class LocalChat:
                  "claim": "", "temporary": False, "purpose": None, "topic": "",
                  "reference": None, "confidence": None,
                  "understanding": (r["text"] or "")[:60]}
+        # 对象/所有者/可见性由内核从原句固定；模型字段只作记录，不能把“你的”原样搬成回复视角。
+        fr = _semantic_frame(text)
+        u["frame"] = fr
+        u["owner"] = fr["owner"]
+        u["object_kind"] = fr["object_kind"]
+        u["visibility"] = fr["visibility"]
         # 明确写在句子里的 workspace 路径优先：小模型常漏字段，路径是可核对的硬信息。
         m = re.search(r"([\w\-./]+\.(?:md|txt|json|py))", text)
         if not m:
@@ -594,6 +702,13 @@ class LocalChat:
         elif d["act"] == "quotation" and u["intent"] not in ("correct", "revoke") \
                 and purpose != "recall":
             purpose = "other"
+        # 对象 frame 高于“批准/权限”等词：问凯伦自己的私人笔记是否需要用户批准，
+        # 是私人分享权，不是资源扩权；公开文档也不能默认算凯伦私有。
+        if u["intent"] not in ("correct", "revoke"):
+            if fr.get("object_kind") in ("private_note", "document"):
+                purpose = "privacy"
+            elif fr.get("object_kind") == "permission":
+                purpose = "permission"
         u["purpose"] = purpose
         u["topic"] = (u.get("topic") or u.get("focus") or text)[:60]
         u["reference"] = u.get("reference") or "current"
@@ -837,6 +952,18 @@ class LocalChat:
             return {"reply": reply, "intent": "revoke", "decision": "需要确认",
                     "work": None, "seconds": 0.0, "local": True, "u": {}}
         u = self.understand(text)
+        # 省略主语的追问承接上一轮对象事实；笔记追问优先找最近的笔记 frame，
+        # 不因为中间夹了一轮权限就把对象换掉。
+        if u.get("owner") == "unknown" and re.search(
+                r"(这|那|它|这份|那份|那个|这个|笔记|文件|资料)", text):
+            cand = self._recent_object_frame(uid)
+            if not cand and prev_meta.get("frame"):
+                cand = prev_meta["frame"]
+            if cand:
+                u["frame"] = cand
+                u["owner"] = cand.get("owner", "unknown")
+                u["object_kind"] = cand.get("object_kind", "other")
+                u["visibility"] = cand.get("visibility", "unknown")
         # 保守核对：没有明确规则/请求词的问句，不能被模型判成纠正或派活
         asks = text.rstrip().endswith(("吗", "？", "?"))
         rule_mark = re.search(r"(以后|下次|记住|别再|不要|撤销|收回|取消刚才)", text)
@@ -855,10 +982,15 @@ class LocalChat:
         if u.get("purpose") == "rule_change" and u["intent"] not in ("correct", "revoke"):
             u["purpose"] = "other"
         if u["intent"] not in ("correct", "revoke"):
-            if re.search(r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", text):
+            fr = u.get("frame") or _semantic_frame(text)
+            if fr.get("object_kind") in ("private_note", "document"):
+                u["purpose"] = "privacy"
+            elif fr.get("object_kind") == "permission":
                 u["purpose"] = "permission"
             elif re.search(r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", text):
                 u["purpose"] = "privacy"
+            elif re.search(r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", text):
+                u["purpose"] = "permission"
             elif re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
                 u["purpose"] = "state_query"
             elif re.search(r"(关心你|在乎你|喜欢你|关系|怎么回应|你会怎么想)", text):
@@ -880,7 +1012,12 @@ class LocalChat:
             r"给.{0,12}(建|做|整理|检索|生成|写|算)|"
             r"请.{0,6}(帮|把|给|整理|检索|生成|写|算))", text))
         arithmetic = (plan.get("capability") == "arithmetic")
-        exec_allowed = bool((req_clause or arithmetic) and not neg_exec)
+        # 强非执行标记必须在 planner/unsupported 之后仍有效：假设/引用里的
+        # “帮我建立索引/给你看/检索”不是现实请求。混合句若确有现实请求，
+        # 本轮先按协商处理，不凭一个请求词直接落项目。
+        hard_non_exec = (u.get("discourse") in ("hypothetical", "quotation")
+                         or u.get("owner") == "unknown" and u.get("purpose") == "privacy")
+        exec_allowed = bool((req_clause or arithmetic) and not neg_exec and not hard_non_exec)
         if u["intent"] == "work" and not exec_allowed:
             u["intent"] = "question" if asks else "chat"
         if (u["intent"] in ("chat", "question") and exec_allowed
@@ -1027,6 +1164,7 @@ class LocalChat:
         meta = {"topic": j.get("topic") or u.get("topic"),
                 "stance": j.get("stance"), "position": j.get("position"),
                 "purpose": u.get("purpose"), "source_event": uid,
+                "frame": u.get("frame") or {},
                 "resolution": j.get("basis"), "raw_reply": raw_reply[:240],
                 "reexpressed_reply": reexpressed[:240],
                 "repair_attempts": repair_attempts,
@@ -1054,6 +1192,8 @@ class LocalChat:
                 "u": {"discourse": u.get("discourse"), "purpose": u.get("purpose"),
                       "topic": u.get("topic"), "reference": u.get("reference"),
                       "focus": u.get("focus"), "need": u.get("need"),
+                      "owner": u.get("owner"), "object_kind": u.get("object_kind"),
+                      "visibility": u.get("visibility"),
                       "judge_focus": j.get("focus_used"),
                       "stance": j.get("stance")}}
 

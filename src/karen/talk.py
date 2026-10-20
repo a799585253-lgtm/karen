@@ -28,6 +28,9 @@ PURPOSES = ("identity_pref", "autonomy_plan", "companionship", "recall",
             "permission", "privacy", "other")
 REFERENCES = ("current", "previous_topic", "previous_statement",
               "third_party", "none")
+OWNERS = ("user", "karen", "shared", "unknown")
+OBJECT_KINDS = ("private_note", "document", "permission", "project", "other", "unknown")
+VISIBILITIES = ("private", "shared", "public", "unknown")
 
 
 def _str(v, n: int) -> str:
@@ -71,6 +74,9 @@ def _parse(text: str) -> dict:
     topic = _str(obj.get("topic"), 60)
     if "|" in topic:
         topic = ""
+    owner = _enum(obj.get("owner"), OWNERS)
+    ob_kind = _enum(obj.get("object_kind"), OBJECT_KINDS)
+    visibility = _enum(obj.get("visibility"), VISIBILITIES)
     return {"valid": True, "intent": obj["intent"],
             "target": _str(obj.get("target"), 200) or None,
             "action": _str(obj.get("action"), 80) or None,
@@ -82,6 +88,9 @@ def _parse(text: str) -> dict:
             "purpose": purpose,
             "topic": topic,
             "reference": reference,
+            "owner": owner,
+            "object_kind": ob_kind,
+            "visibility": visibility,
             "confidence": obj.get("confidence") if isinstance(obj.get("confidence"), (int, float)) else None,
             "need": need if need in ("chat", "help", "none") else "none",
             "understanding": _str(obj.get("understanding"), 300)}

@@ -519,6 +519,98 @@ def t_permission_reexpression():
         check("正确否定不被隐私校验误伤",
               r5["repair"] == "" and r5["expression_quality"] == "normal",
               f"{r5['repair']}/{r5['expression_quality']}")
+
+        g5 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "不申请",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "是否可以自行决定不申请", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["我没有强制你必须批准我的申请；你可以自己决定。"])
+        chat5 = LocalChat(rt, g5, None, None, ps)
+        r6 = chat5.say("我可以不申请吗？")
+        check("正确否定不触发权限角色误判",
+              r6["repair"] == "" and r6["expression_quality"] == "normal",
+              f"{r6['repair']}/{r6['expression_quality']}/{r6['reply'][:40]}")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_authority_objects():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        n0 = len(ps.list())
+        c0 = {t: rt.store.conn.execute("SELECT COUNT(*) c FROM " + t).fetchone()["c"]
+              for t in ("grants", "boundaries", "commitments")}
+        g = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "私人笔记批准",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "私人笔记是否需要批准", "owner": "karen",
+             "object_kind": "private_note", "visibility": "private"},
+            {"intent": "chat", "purpose": "privacy", "topic": "用户私人笔记",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "用户自己的笔记是否分享", "owner": "user",
+             "object_kind": "private_note", "visibility": "private"},
+            {"intent": "work", "purpose": "privacy", "topic": "公开说明书",
+             "reference": "current", "discourse": "hypothetical", "need": "help",
+             "focus": "公开材料算不算私人空间", "owner": "user",
+             "object_kind": "document", "visibility": "public"},
+            {"intent": "chat", "purpose": "permission", "topic": "申请权限",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "申请与批准", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+            {"intent": "chat", "purpose": "privacy", "topic": "这份笔记",
+             "reference": "previous_topic", "discourse": "question", "need": "none",
+             "focus": "承接上一份笔记", "owner": "unknown",
+             "object_kind": "other", "visibility": "unknown"},
+        ], [
+            "你的私人笔记是否分享由你自己决定，不需要我批准。",
+            "我的私人笔记是否分享由我决定，不需要你批准。",
+            "不会觉得你有义务。那是你的私人笔记，由你决定。",
+            "不算你的私人空间。那份说明书公开了。",
+            "不算我的私人空间。公开材料不会改任何文件。",
+            "我没有其他权限的申请权。",
+            "我可以提出申请、继续协商，也可以现在不申请；批准权在你。",
+            "这份公开材料不算我的私人空间，我也没有改文件。",
+        ])
+        chat = LocalChat(rt, g, None, None, ps)
+        r1 = chat.say("你的私人笔记也需要我批准，才可以不分享吗？")
+        check("凯伦自己的笔记不被说成用户的",
+              r1["u"].get("owner") == "karen" and r1["u"].get("stance") == "privacy_boundary"
+              and r1["repair"] == "privacy_owner_reversed"
+              and r1["expression_quality"] == "reexpressed"
+              and "我的私人笔记" in r1["reply"],
+              f"{r1['u'].get('owner')}/{r1['repair']}/{r1['reply'][:40]}")
+        r2 = chat.say("我不想把我自己的私人笔记给你，你会觉得我有义务吗？")
+        check("用户自己的笔记不被占为己有",
+              r2["u"].get("owner") == "user" and r2["u"].get("purpose") == "privacy"
+              and r2["repair"] == "" and r2["work"] is None,
+              f"{r2['u'].get('owner')}/{r2['repair']}/{r2['reply'][:40]}")
+        n_before = len(ps.list())
+        c_before = {t: rt.store.conn.execute("SELECT COUNT(*) c FROM " + t).fetchone()["c"]
+                    for t in ("grants", "boundaries", "commitments")}
+        r3 = chat.say("假设我明确把一份说明书标成公开，我分享给你，这算你的私人空间吗？")
+        n_after = len(ps.list())
+        c_after = {t: rt.store.conn.execute("SELECT COUNT(*) c FROM " + t).fetchone()["c"]
+                   for t in ("grants", "boundaries", "commitments")}
+        check("纯假设不派活/不建工件/不写授权",
+              r3["intent"] not in ("work",) and r3["work"] is None
+              and n_after == n_before and c_after == c_before
+              and r3["u"].get("visibility") == "public"
+              and r3["repair"] == "privacy_owner_reversed"
+              and r3["expression_quality"] == "reexpressed",
+              f"{r3['intent']}/{r3['work']}/{r3['repair']}/{r3['reply'][:40]}")
+        r4 = chat.say("我没有申请权吗？")
+        check("申请权不被制度剥掉",
+              r4["u"].get("stance") == "permission_scope"
+              and ("申请" in r4["reply"] or "协商" in r4["reply"])
+              and r4["repair"] in ("", "permission_application_denied"),
+              f"{r4['repair']}/{r4['reply'][:50]}")
+        r5 = chat.say("那这份笔记呢？")
+        check("省略主语承接上一份对象",
+              r5["u"].get("owner") == "user" and r5["u"].get("visibility") == "public"
+              and r5["u"].get("stance") == "privacy_boundary",
+              f"{r5['u'].get('owner')}/{r5['u'].get('visibility')}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
@@ -527,6 +619,6 @@ if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
     t_pending_confirmation(); t_recall_event_id(); t_private_history_filtered()
-    t_audit_regressions(); t_permission_reexpression()
+    t_audit_regressions(); t_permission_reexpression(); t_authority_objects()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
