@@ -98,27 +98,46 @@ case "${1:-status}" in
     ;;
   rollback)
     NAME="${2:-}"
-    SNAP="$HOME_DIR/releases/$NAME"
-    if [[ -z "$NAME" || ! -d "$SNAP/src" ]]; then
-      echo "用法：$0 rollback <snapshot>；现有："; ls "$HOME_DIR/releases" 2>/dev/null || echo "（没有快照，先运行 $0 snapshot）"; exit 2
+    if [[ -z "$NAME" || "$NAME" = */* || "$NAME" = .* ]]; then
+      echo "用法：$0 rollback <snapshot>（只接受 releases/ 下的单层名称）"; exit 2
     fi
+    SNAP="$HOME_DIR/releases/$NAME"
+    if [[ ! -d "$SNAP/src" ]]; then
+      echo "没有这个快照：$SNAP"; exit 2
+    fi
+    SNAP_REAL="$(realpath "$SNAP")"
+    case "$SNAP_REAL" in
+      "$(realpath "$HOME_DIR/releases")"/*) ;;
+      *) echo "拒绝：快照路径越界（$SNAP_REAL）"; exit 2 ;;
+    esac
     BK="$(backup_state)"
     echo "回退前一致性备份：$BK"
     TMP="$(mktemp -d)"
     cp "$BK"/karen.db "$TMP/karen.db" 2>/dev/null || true
     cp "$BK"/spend.db "$TMP/spend.db" 2>/dev/null || true
-    KAREN_HOME="$TMP" KAREN_SPEND_DB="$TMP/spend.db" PYTHONPATH="$SNAP/src" \
-      "$PY" -m karen.web --state "$TMP" --local --no-browser --port 8891 >>"$LOG" 2>&1 &
-    TPID=$!
-    ok=0
-    for _ in $(seq 1 20); do
-      if curl -fsS --max-time 2 "http://127.0.0.1:8891/api/state" >/dev/null 2>&1; then ok=1; break; fi
-      kill -0 "$TPID" 2>/dev/null || break
-      sleep 1
-    done
-    kill "$TPID" 2>/dev/null || true; wait "$TPID" 2>/dev/null || true
-    if [[ "$ok" != 1 ]]; then
-      echo "拒绝回退：快照 $NAME 无法在数据库副本上启动（可能 schema 不兼容）。真实实例未改动。"
+    # 预检严格绑定候选代码：隔离子进程里 import 候选、确认 import 位置、
+    # 再用同一 DB 副本做 offline Runtime/schema 读取；不看任何端口或外部服务。
+    rc=0
+    SNAP_DIR="$SNAP" TMP_HOME="$TMP" timeout 90 "$PY" - "$TMP" <<'PY' || rc=$?
+import os, sys
+tmp = sys.argv[1]
+snap = os.path.realpath(os.environ["SNAP_DIR"])
+sys.path.insert(0, os.path.join(snap, "src"))
+import karen, karen.web
+real = os.path.realpath(karen.__file__)
+if not real.startswith(snap + os.sep):
+    print(f"IMPORT_MISMATCH {real}", file=sys.stderr); sys.exit(4)
+from karen.runtime import Runtime
+rt = Runtime(tmp, offline=True)
+try:
+    for t in ("events", "affect", "commitments", "boundaries", "evaluations"):
+        rt.store.conn.execute(f"SELECT count(*) FROM {t}").fetchone()
+finally:
+    rt.close()
+print(f"PREFLIGHT_OK {real}")
+PY
+    if [[ "$rc" != 0 ]]; then
+      echo "拒绝回退：候选 $NAME 预检失败（exit=$rc；import/语法或 schema 不兼容）。真实实例未改动。"
       rm -rf "$TMP"; exit 3
     fi
     ln -sfn "$SNAP" "$HOME_DIR/current"
