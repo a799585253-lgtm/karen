@@ -625,11 +625,15 @@ class LocalChat:
         """只给这一轮判断需要的事实；当前问句不冒充历史证据。"""
         meta = self._last_assistant_meta(before=uid)
         purpose = j.get("purpose") or u.get("purpose") or ""
+        hist_needed = (u.get("reference") in ("previous_topic", "previous_statement")
+                       or purpose in ("recall", "explanation", "ownership")
+                       or j.get("stance") in ("recall_recent", "comment_on_quote",
+                                               "clarify_ownership", "explain_previous"))
         parts = [f"本轮方式：{j['stance']}", f"本轮语义：{purpose}；方式：{j['stance']}\n凯伦的立场：{j['position']}"]
-        if meta:
+        if meta and hist_needed:
             parts.append("上一轮已核准元信息（话题/立场，不是历史事实）："
                          f"话题「{meta.get('topic','')}」；立场「{meta.get('position','')}」")
-        facts = self._dialog_facts(uid)
+        facts = self._dialog_facts(uid) if hist_needed else []
         if j.get("stance") == "answer_feedback":
             facts = [f for f in facts if f["role"] == "user"][-2:]
         hist = []
