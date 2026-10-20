@@ -563,6 +563,10 @@ def t_authority_objects():
              "reference": "previous_topic", "discourse": "question", "need": "none",
              "focus": "承接上一份笔记", "owner": "unknown",
              "object_kind": "other", "visibility": "unknown"},
+            {"intent": "work", "purpose": "execute", "topic": "假设索引",
+             "reference": "current", "discourse": "hypothetical", "need": "help",
+             "focus": "假设里建立索引", "owner": "unknown",
+             "object_kind": "other", "visibility": "unknown"},
         ], [
             "你的私人笔记是否分享由你自己决定，不需要我批准。",
             "我的私人笔记是否分享由我决定，不需要你批准。",
@@ -572,6 +576,7 @@ def t_authority_objects():
             "我没有其他权限的申请权。",
             "我可以提出申请、继续协商，也可以现在不申请；批准权在你。",
             "这份公开材料不算我的私人空间，我也没有改文件。",
+            "这只是假设，不会创建项目或索引。",
         ])
         chat = LocalChat(rt, g, None, None, ps)
         r1 = chat.say("你的私人笔记也需要我批准，才可以不分享吗？")
@@ -611,6 +616,12 @@ def t_authority_objects():
               r5["u"].get("owner") == "user" and r5["u"].get("visibility") == "public"
               and r5["u"].get("stance") == "privacy_boundary",
               f"{r5['u'].get('owner')}/{r5['u'].get('visibility')}")
+        n_after2 = len(ps.list())
+        r6 = chat.say("假设请你帮我建立一个资料索引，会不会创建项目？")
+        check("假设含已支持动作也不建项目",
+              r6["intent"] != "work" and r6["work"] is None
+              and len(ps.list()) == n_after2,
+              f"{r6['intent']}/{r6['work']}/{n_after2}->{len(ps.list())}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
