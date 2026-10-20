@@ -107,7 +107,7 @@ class Projects:
         p.setdefault("history", []).append(
             {"at": time.time(), "event": "revise", "version": ver,
              "reason": reason, "previous_artifact": old_artifact})
-        p["flow_path"] = f"flows/{pid}-v{ver}.json"
+        p["flow_path"] = os.path.join(self.rt.dir, "flows", f"{pid}-v{ver}.json")
         p["artifact"] = steps[-1]["args"].get("out")
         self.save(p)
         self.rt.store.append("notice", f"project:{pid}", "self_report",
@@ -167,10 +167,47 @@ class Projects:
                                     confidence="fact", visibility="shared",
                                     tags="project artifact")
                 p["wiki"] = n
-            self.rt.store.append("notice", "karen", "self_report",
-                                 {"kind": "project_done", "project": pid,
-                                  "artifact": art,
-                                  "text": f"项目完成：{p['title']}"}, episode="life")
+            cap = (p.get("plan") or {}).get("capability") or "general"
+            ver = int(p.get("version") or 1)
+            if p.get("learned_version") != ver:
+                try:
+                    self.wiki.write(
+                        f"method-{cap}", f"方法：{cap}（来自项目 v{ver}）",
+                        (f"适用条件：workspace 公开材料上做 {cap}。\n"
+                         f"步骤：{' → '.join(s.get('tool', '') for s in p['steps'])}\n"
+                         f"来源：项目 {pid} v{ver}；工件 `{art}`\n"
+                         "限制：只调用已登记算子；不执行任意代码、不读私人目录。"),
+                        source=f"project/{pid}", version=str(ver), confidence="fact",
+                        visibility="shared", tags=f"method {cap}")
+                    now = time.time()
+                    with self.rt.store.tx() as c:
+                        c.execute(
+                            "INSERT INTO evaluations(object_id,dim,value,uncertainty,version,updated_at)"
+                            " VALUES(?,?,?,?,?,?) ON CONFLICT(object_id,dim) DO UPDATE SET"
+                            " value=excluded.value, uncertainty=excluded.uncertainty,"
+                            " version=excluded.version, updated_at=excluded.updated_at",
+                            (f"capability:{cap}", "competence",
+                             min(1.0, 0.55 + 0.05 * ver), 0.2, f"proj-v{ver}", now))
+                        row = c.execute(
+                            "SELECT valence,arousal,control,uncertainty,relation FROM affect"
+                            " ORDER BY at DESC LIMIT 1").fetchone()
+                        b = dict(row) if row else {"valence": 0.0, "arousal": 0.05,
+                                                   "control": 0.55, "uncertainty": 0.3,
+                                                   "relation": 0.55}
+                        c.execute(
+                            "INSERT INTO affect(at,valence,arousal,control,uncertainty,relation,basis)"
+                            " VALUES(?,?,?,?,?,?,?)",
+                            (now, min(1.0, b["valence"] + 0.05), b["arousal"],
+                             min(1.0, b["control"] + 0.03), max(0.0, b["uncertainty"] - 0.02),
+                             b["relation"],
+                             json.dumps({"source": "project_done", "project": pid,
+                                         "capability": cap, "version": ver},
+                                        ensure_ascii=False)))
+                    p["learned_version"] = ver
+                except Exception as e:               # noqa: BLE001
+                    p.setdefault("failures", []).append(
+                        {"step": "learn", "error": f"{type(e).__name__}: {e}",
+                         "at": time.time()})
         else:
             p["failures"].append({"step": res.get("failed_at"),
                                   "error": res.get("error"), "at": time.time()})

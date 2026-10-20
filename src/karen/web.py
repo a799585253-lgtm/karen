@@ -11,6 +11,7 @@ cannot drive her. Nothing here exposes the private space or the raw database.
 """
 from __future__ import annotations
 
+import re
 import json
 import os
 import queue
@@ -59,7 +60,7 @@ class Hub:
         # 新增外传默认关闭：只有操作者显式设置环境变量才允许真正发送。
         self.approved = (os.environ.get("KAREN_CONTINUOUS_APPROVED") == "1"
                          if approved is None else bool(approved))
-        self.q: queue.Queue = queue.Queue()
+        self.q: queue.Queue = queue.Queue(maxsize=8)   # 有界：满了立即拒绝，不排队膨胀
         self.rt: Runtime | None = None
         self.cfg: dict | None = None
         self.key: str | None = None
@@ -181,6 +182,10 @@ class Hub:
             except queue.Empty:
                 self._tick()
                 continue
+            if box.get("cancelled") or time.time() > box.get("deadline", 0):
+                box["ok"] = {"busy": True, "notice": "任务在开始前已被取消（等待超时），没有执行"}
+                ev.set()
+                continue
             try:
                 box["ok"] = fn(self.rt, *args)
             except Exception as e:                   # noqa: BLE001
@@ -191,11 +196,16 @@ class Hub:
     def call(self, fn, *args, timeout: float = 180.0):
         if self.rt is None:
             raise RuntimeError(self.offline_reason)
-        box: dict = {}
+        box: dict = {"deadline": time.time() + 60}
         ev = threading.Event()
-        self.q.put((fn, args, box, ev))
+        try:
+            self.q.put_nowait((fn, args, box, ev))
+        except queue.Full:
+            raise RuntimeError("她手上已经排满 8 条请求，这条没有开始，请稍后再发")
         if not ev.wait(timeout):
-            raise TimeoutError("她还在处理上一条，稍等")
+            box["cancelled"] = True
+            raise TimeoutError("等待超时：未开始的任务已取消，不会在稍后偷偷执行；"
+                               "已开始的任务会做完，结果不做自动重放")
         if "exc" in box:
             raise box["exc"]
         return box.get("ok")
@@ -313,6 +323,32 @@ class Hub:
         self.sched.add("project.advance", time.time() + 3,
                        {"action": "propose"})
 
+    def _project_receipt(self, plan: dict, text: str) -> dict:
+        """接受后立刻按同一计划建/续项目；回执只写真实结果。"""
+        sub = self._advance_project({"action": "propose", "title": text,
+                                     "origin": "user_request", "plan": plan,
+                                     "accepted": True})
+        pid = sub.get("created")
+        if not pid:
+            why = (sub.get("verdict") or sub.get("negotiate") or sub.get("unsupported")
+                   or sub.get("waited") or sub.get("skipped") or "未建立")
+            return {"ok": False, "check": f"项目未建立：{why}"}
+        p = self.projects.get(pid) or {}
+        art = p.get("artifact")
+        extra = ""
+        if art and str(art).endswith(".html"):
+            try:
+                page = self.rt.workspace.public_text(art, max_bytes=400 * 1024)
+                m = re.search(r"共 (\d+) 份", page)
+                if m:
+                    extra = f"；{m.group(1)} 份资料"
+            except Exception:                        # noqa: BLE001
+                extra = ""
+        ok = p.get("status") == "done"
+        return {"ok": ok,
+                "check": (f"项目 {pid}「{p.get('title')}」{p.get('status')}，"
+                          f"版本 v{p.get('version', 1)}，工件 {art}{extra}")}
+
     def _advance_project(self, payload: dict) -> dict:
         if getattr(getattr(self, "rt", None), "paused", False):
             return {"skipped": "已暂停，不推进项目"}
@@ -333,7 +369,7 @@ class Hub:
                     return {"unsupported": spec.get("reason") or f"当前能力不支持「{title}」"}
                 from . import will as willmod
                 args0 = spec.get("args") or {}
-                if origin_hint == "user_request":
+                if origin_hint == "user_request" and not payload.get("accepted"):
                     d = willmod.decide(self.rt.store, self.rt.clock, request=title,
                                        target=args0.get("path") or args0.get("root"),
                                        cost_units=0)
@@ -422,23 +458,7 @@ class Hub:
         def job(rt):
             text_ = text.strip()[:1000]
             if self.local:
-                r = self.local_chat.say(text_, execute=False)   # 统一走项目入口执行
-                if r.get("intent") == "work":
-                    from . import planner as plannermod
-                    pl = plannermod.understand(text_, r.get("target"), self.rt.workspace)
-                    if pl.get("capability") in ("index", "dedupe", "search_page") \
-                            and not self.projects.list(status="running"):
-                        sub = self._advance_project({"action": "propose", "title": text_,
-                                                     "origin": "user_request", "plan": pl})
-                        if sub.get("created"):
-                            r["project"] = sub["created"]
-                            r["reply"] = ((r.get("reply") or "")
-                                          + f"\n（已建项目 {sub['created']}：{pl.get('reason')}）")
-                        else:
-                            why = (sub.get("verdict") or sub.get("negotiate")
-                                   or sub.get("unsupported") or sub.get("waited") or "")
-                            r["reply"] = ((r.get("reply") or "") + f"\n（项目未建立：{why}）")
-                return r
+                return self.local_chat.say(text_, on_accept=self._project_receipt)
             if not self.live:
                 rt.store.append("user_message", "user", "human_testimony",
                                 {"text": text_}, episode="web")
@@ -822,8 +842,16 @@ async function refresh(){
           const pre=document.createElement('pre');
           pre.textContent=p.artifact_preview||'（预览不可用）';
           pre.style.whiteSpace='pre-wrap';pre.style.fontSize='11.5px';
-          pre.style.maxHeight='180px';pre.style.overflow='auto';
-          d.appendChild(pre);li.appendChild(d);}
+          pre.style.maxHeight='120px';pre.style.overflow='auto';
+          const bar=document.createElement('div');
+          const mk=(label,dl)=>{const a=document.createElement('a');
+            a.href='/artifact?path='+encodeURIComponent(p.artifact)+(dl?'&download=1':'');
+            a.textContent=label;a.style.fontSize='12px';a.style.marginRight='10px';
+            if(!dl){a.target='_blank';a.rel='noopener';}
+            return a;};
+          bar.appendChild(mk('打开工件',false));
+          bar.appendChild(mk('下载',true));
+          d.appendChild(bar);d.appendChild(pre);li.appendChild(d);}
         pj.appendChild(li);});}
     // History is the only source of bubbles; each event id renders once.
     (s.messages||[]).forEach(x=>{
@@ -914,6 +942,42 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8") or "{}")
 
     # -------------------------------------------------------- routes
+    def _artifact(self) -> None:
+        """只服务本项目生成的 notes/{index,dedupe,search}-* 工件，隔离执行。"""
+        from urllib.parse import parse_qs, urlparse
+        q = parse_qs(urlparse(self.path).query)
+        rel = (q.get("path") or [""])[0]
+        dl = (q.get("download") or [""])[0] == "1"
+        ok = (rel.startswith("notes/") and rel.endswith((".html", ".md"))
+              and os.path.basename(rel).startswith(("index-", "dedupe-", "search-")))
+        if not ok:
+            return self._json({"error": "unsupported artifact"}, 403)
+        try:
+            full = self.server.hub.rt.workspace._resolve(rel)
+            data = open(full, "rb").read()
+        except Exception as e:                       # noqa: BLE001
+            return self._json({"error": f"{type(e).__name__}: {e}"}, 404)
+        ctype = "text/html; charset=utf-8" if rel.endswith(".html") else "text/markdown; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # 隔离：工件脚本不能联网、不能读同源 cookie/DOM，只允许自身内联样式与脚本
+        self.send_header("Content-Security-Policy",
+                         "sandbox allow-scripts; default-src 'none'; "
+                         "script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "img-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'")
+        disp = "attachment" if dl else "inline"
+        from urllib.parse import quote
+        fname = os.path.basename(rel)
+        ascii_name = fname.encode("ascii", "ignore").decode() or "artifact.html"
+        self.send_header(
+            "Content-Disposition",
+            f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(fname)}")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if not self._guard():
             return
@@ -927,6 +991,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:                   # noqa: BLE001
                 self._json({"error": str(e)}, 500)
             return
+        if path == "/artifact":
+            return self._artifact()
         self._json({"error": "not found"}, 404)
 
     def do_POST(self):

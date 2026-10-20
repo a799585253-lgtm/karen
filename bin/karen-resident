@@ -32,9 +32,17 @@ case "${1:-status}" in
       PYTHONPATH=src nohup "$PY" -m karen.web --state "$HOME_DIR" --local \
       --no-browser --port "$PORT" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
-    sleep 2
-    if alive; then echo "已启动 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"; else
-      echo "启动失败，日志：$LOG"; tail -20 "$LOG"; exit 1; fi
+    # 以 /api/state 实际可读为 ready，而不是"进程还在"就算就绪
+    ready=0
+    for _ in $(seq 1 30); do
+      if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/state" >/dev/null 2>&1; then ready=1; break; fi
+      sleep 1
+    done
+    if [[ "$ready" = 1 ]] && alive; then
+      echo "已就绪 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"
+    else
+      echo "启动失败或未就绪（30s 内 /api/state 不可用），日志：$LOG"; tail -20 "$LOG"; exit 1
+    fi
     ;;
   stop)
     if ! alive; then echo "没有在运行"; rm -f "$PIDFILE"; exit 0; fi

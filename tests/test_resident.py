@@ -256,10 +256,25 @@ def t_revise_same_project():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_simple_chat_executes():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        chat = LocalChat(rt, FakeGen(), None, None)
+        r = chat.say("12*3+4 等于多少")
+        check("R25 简单算术在聊天内真实执行",
+              r["work"] and r["work"]["ok"] and "40" in str(r["work"]["check"])
+              and "接受并完成" in r["decision"],
+              str(r.get("work"))[:70])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
+    t_simple_chat_executes()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
