@@ -1,0 +1,288 @@
+"""对话语义链：真实 say/understand/parse/事件元信息，不只手写 judge 输入。"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
+
+from karen import interests as ints, project as pm, selfstate, wiki as wm  # noqa: E402
+from karen.local_life import LocalChat  # noqa: E402
+from karen.runtime import Runtime  # noqa: E402
+from karen.talk import _parse  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def check(name, ok, detail=""):
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"PASS  {name}  {detail}")
+    else:
+        FAIL += 1
+        print(f"FAIL  {name}  {detail}")
+
+
+class Gen:
+    def __init__(self, nlu: list[dict], replies: list[str]):
+        self.nlu = list(nlu)
+        self.replies = list(replies)
+        self.prompts = []
+
+    def generate(self, system, user, max_tokens=200, temperature=0.2, **kw):
+        self.prompts.append(system + "\n" + user)
+        if "把用户这句话拆成语义" in system:
+            t = json.dumps(self.nlu.pop(0), ensure_ascii=False)
+        else:
+            t = self.replies.pop(0)
+        return {"text": t, "seconds": 0.01, "in_tokens": 1, "out_tokens": 1}
+
+
+def fresh():
+    d = tempfile.mkdtemp(prefix="KAREN_DLG_")
+    rt = Runtime(d)
+    return d, rt
+
+
+def chat_with(rt, nlu, replies, projects=None):
+    return LocalChat(rt, Gen(nlu, replies), None, None, projects)
+
+
+def seed(rt):
+    ints.adopt(rt.store, "把工作区资料整理成可查的索引", weight=0.7, origin="seed")
+    wiki = wm.Wiki(os.path.join(rt.dir, "wiki"))
+    ps = pm.Projects(rt, wiki)
+    p = ps.create("离线检索页", "材料变化", [{"id": "s", "tool": "text.search_page",
+                                        "args": {"root": "notes", "out": "notes/x.html"}}],
+                  origin="self", plan={"capability": "search_page", "args": {"root": "notes"}})
+    p["status"] = "running"
+    p["next_steps"] = ["补上遗漏的段落"]
+    ps.save(p)
+    b = ps.create("资料索引", "整理", [{"id": "i", "tool": "text.index",
+                                   "args": {"out": "notes/index-x.md"}}],
+                  origin="self", plan={"capability": "index", "args": {"root": "notes"}})
+    b["status"] = "blocked"
+    b["failures"] = [{"step": "artifact_check", "error": "工件过于单薄（12 字/2 行）"}]
+    ps.save(b)
+    selfstate.add_commitment(rt.store, "周五前把这批资料索引整理好", rt.clock)
+    selfstate.add_commitment(rt.store, "每天给薄荷浇水", rt.clock)
+    return ps
+
+
+def t_parse_types():
+    u = _parse('{"intent":"chat","purpose":"autonomy_plan","topic":"补检索页",'
+               '"reference":"previous_topic","discourse":"question","need":"none",'
+               '"focus":"最近在琢磨什么","understanding":"问她自己的打算"}')
+    check("typed: purpose/topic/reference 解析", u["purpose"] == "autonomy_plan"
+          and u["topic"] == "补检索页" and u["reference"] == "previous_topic", str(u.get("purpose")))
+    bad = _parse('{"intent":"chat","purpose":"a|b","topic":"x|y","discourse":"chat",'
+                 '"need":"none","focus":"a|b","understanding":"x"}')
+    check("typed: 管道模板串非法", bad["purpose"] is None and bad["topic"] == ""
+          and bad["focus"] == "", f"{bad.get('purpose')}/{bad.get('topic')}")
+
+
+def t_metadata_and_ellipsis():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        g = Gen([
+            {"intent": "chat", "purpose": "identity_pref", "topic": "名字偏好",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "名字看法", "understanding": "问名字"},
+            {"intent": "chat", "purpose": "explanation", "topic": "原因",
+             "reference": "previous_topic", "discourse": "question", "need": "none",
+             "focus": "为什么", "understanding": "追问原因"},
+            {"intent": "question", "purpose": "autonomy_plan", "topic": "最近打算",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "最近在琢磨什么", "understanding": "问她的打算"},
+            {"intent": "chat", "purpose": "identity_pref", "topic": "名字",
+             "reference": "previous_topic", "discourse": "question", "need": "none",
+             "focus": "回到名字", "understanding": "回到名字话题"},
+        ], ["这个名字我暂时没想改，也没特别偏好。", "就是觉得普通，没别的原因。",
+            "我想接着补检索页遗漏的段落。", "对名字还是那个看法，没想改。"])
+        chat = LocalChat(rt, g, None, None, ps)
+        r1 = chat.say("你对这个名字满意吗？")
+        r2 = chat.say("为什么这么觉得？")
+        p2 = g.prompts[-1]
+        check("元信息：上一轮话题进入解释", "上一轮已核准元信息" in p2 and "名字偏好" in p2,
+              r2["u"].get("stance"))
+        check("追问沿上一话题而非生成正文", r2["u"].get("stance") == "hold_name", r2["u"])
+        r3 = chat.say("最近在琢磨什么？")
+        check("自主打算接 next_steps", r3["u"].get("stance") == "continue_project"
+              and "补上遗漏的段落" in g.prompts[-1], r3["u"])
+        r4 = chat.say("回到名字，你刚才说你满意吗？")
+        check("显式回旧题不被新话题覆盖", r4["u"].get("stance") == "hold_name", r4["u"])
+        meta = chat._last_assistant_meta()
+        check("助手事件带已核准元信息", meta.get("topic") and meta.get("stance"), str(meta)[:80])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_negation_and_companionship():
+    d, rt = fresh()
+    try:
+        seed(rt)
+        chat = chat_with(rt, [
+            {"intent": "work", "purpose": "execute", "topic": "催促",
+             "reference": "current", "discourse": "request", "need": "help",
+             "focus": "催促进度", "understanding": "要求催"},
+            {"intent": "work", "purpose": "execute", "topic": "工作",
+             "reference": "current", "discourse": "request", "need": "help",
+             "focus": "今天不想工作", "understanding": "不想工作"},
+        ], ["我没有催你。", "那我先陪你聊会儿。"])
+        r1 = chat.say("我没让你催我。")
+        check("否定不是执行请求", r1["intent"] != "work" and "未执行" not in r1["reply"],
+              f"{r1['intent']}/{r1['reply'][:25]}")
+        r2 = chat.say("今天不想干活，只想有人陪我聊会儿。")
+        check("陪伴请求进入协商/简聊", r2["u"].get("stance") in ("negotiate_time", "brief_chat")
+              and r2["intent"] != "work", f"{r2['u'].get('stance')}/{r2['intent']}")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_ownership_matches():
+    d, rt = fresh()
+    try:
+        seed(rt)
+        chat = chat_with(rt, [
+            {"intent": "question", "purpose": "ownership", "topic": "资料索引约定",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "谁的约定", "understanding": "问归属"},
+            {"intent": "question", "purpose": "ownership", "topic": "广告投放",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "谁的约定", "understanding": "问归属"},
+        ], ["是我答应的。", "是我答应的。"])
+        r1 = chat.say("整理资料那个约定是你答应的还是我的？")
+        check("归属匹配被问的承诺", "资料索引" in r1["reply"], r1["reply"][:40])
+        r2 = chat.say("广告投放是你答应的还是我的？")
+        check("无匹配不认领无关承诺", "资料索引" not in r2["reply"]
+              and ("对不上" in r2["reply"] or "哪一条" in r2["reply"]), r2["reply"][:50])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_criticism_after_quote():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        chat = chat_with(rt, [
+            {"intent": "chat", "purpose": "other", "topic": "别人的评价",
+             "reference": "third_party", "discourse": "quotation", "need": "none",
+             "focus": "转述批评", "understanding": "引用别人的话"},
+            {"intent": "chat", "purpose": "evaluation", "topic": "作品评价",
+             "reference": "current", "discourse": "evaluation", "need": "none",
+             "focus": "真实批评", "understanding": "真实评价"},
+        ], ["那是别人说的，我不当成自己的经历。", "那是别人说的，我不在意。"], ps)
+        r1 = chat.say("别人说你这人没用。")
+        check("引用先按转述处理", r1["u"].get("stance") == "comment_on_quote", r1["u"])
+        r2 = chat.say("你做得很差。")
+        check("真实批评不再被转述吞掉", "别人说的" not in r2["reply"]
+              and "工件过于单薄" in r2["reply"], r2["reply"][:50])
+        check("表达冲突被记录为修复", r2.get("repair") == "criticism_as_quotation", r2.get("repair"))
+        n = rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE kind='notice' AND payload LIKE '%expression_repair%'"
+        ).fetchone()["c"]
+        check("修复事件落库", n >= 1, str(n))
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_rules_raw_and_restart():
+    d, rt = fresh()
+    try:
+        chat = chat_with(rt, [
+            {"intent": "correct", "purpose": "rule_change", "topic": "措辞",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "target": "", "claim": "说话方式", "focus": "说话方式",
+             "understanding": "别用敬语"},
+            {"intent": "correct", "purpose": "rule_change", "topic": "长度",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "target": "", "claim": "回答长度", "focus": "回答长度",
+             "understanding": "不超过两句"},
+        ], [])
+        chat.say("记住以后说话别用敬语。")
+        chat.say("以后回答不要超过两句。")
+        rows = [dict(r) for r in rt.store.conn.execute(
+            "SELECT id,claim,source_event FROM boundaries WHERE object_id='language'"
+            " AND status='active' ORDER BY id")]
+        check("纠正保存用户原话", rows[0]["claim"] == "记住以后说话别用敬语。", rows[0]["claim"])
+        check("纠正带来源事件", rows[0]["source_event"] is not None, str(rows[0]))
+        r = chat._language_rule("撤销刚才那条两句话的限制。", revoke=True)
+        active = chat._active_rules()
+        check("定向撤销只删一条", active == ["记住以后说话别用敬语。"], str(r))
+        rt.close()
+        rt = Runtime(d)
+        chat = chat_with(rt, [
+            {"intent": "revoke", "purpose": "rule_change", "topic": "措辞规则",
+             "reference": "current", "discourse": "request", "need": "none",
+             "focus": "撤销刚才那条", "understanding": "撤销最近规则"},
+        ], [])
+        check("重启后其他规则保留", chat._active_rules() == ["记住以后说话别用敬语。"],
+              str(chat._active_rules()))
+        chat.say("撤销刚才那条。")
+        check("刚才那条解析为最近规则", chat._active_rules() == [], str(chat._active_rules()))
+    finally:
+        try:
+            rt.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def t_pending_confirmation():
+    d, rt = fresh()
+    try:
+        chat = chat_with(rt, [
+            {"intent": "correct", "purpose": "rule_change", "topic": "措辞",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "target": "", "claim": "称呼", "focus": "称呼", "understanding": "叫名字"},
+            {"intent": "revoke", "purpose": "rule_change", "topic": "措辞规则",
+             "reference": "current", "discourse": "request", "need": "none",
+             "focus": "撤销一条", "understanding": "不明确撤销"},
+        ], [])
+        chat.say("以后别叫我用户，叫我凯伦。")
+        r1 = chat.say("撤销一条规则。")
+        check("不明确时先确认", "这条吗" in r1["reply"], r1["reply"][:40])
+        r2 = chat.say("对")
+        check("确认后撤销待确认对象", "撤销了" in r2["reply"] and not chat._active_rules(),
+              r2["reply"][:40])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_recall_event_id():
+    d, rt = fresh()
+    try:
+        chat = chat_with(rt, [
+            {"intent": "chat", "purpose": "smalltalk", "topic": "状态",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "不想被安排", "understanding": "说自己不想被安排"},
+            {"intent": "question", "purpose": "recall", "topic": "原话",
+             "reference": "previous_statement", "discourse": "quotation", "need": "none",
+             "focus": "原话", "understanding": "问上一句原话"},
+        ], ["好，知道了。", "你刚才说的是：“就刚才那句话，原话是什么？”"])
+        chat.say("我今天不想被安排任务。")
+        r = chat.say("就刚才那句话，原话是什么？")
+        check("回忆给出可核对原话", "我今天不想被安排任务" in r["reply"]
+              and "原话是什么" not in r["reply"], r["reply"][:40])
+        check("回忆串到当前问句时有界修复", r.get("repair") == "recall_source_replaced",
+              r.get("repair"))
+        uid = rt.store.conn.execute(
+            "SELECT MAX(id) m FROM events WHERE kind='user_message'").fetchone()["m"]
+        ctx = chat._judged_context("就刚才那句话，原话是什么？", {"purpose": "recall"},
+                                   {"stance": "recall_recent", "position": "x",
+                                    "needs": ["recent"]}, uid)
+        check("上下文不把当前问题当证据", "原话是什么" not in ctx.split("可核对的原话")[-1],
+              ctx[-80:])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
+    t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
+    t_pending_confirmation(); t_recall_event_id()
+    print(f"\n{PASS}/{PASS + FAIL} passed")
+    sys.exit(0 if FAIL == 0 else 1)

@@ -1,6 +1,6 @@
-"""谈话判断：真实状态 → 这一轮的参与方式、个人立场、依据、不确定处。
+"""谈话判断：语义类型 + 真实状态 → 参与方式、个人立场、依据、所需事实。
 
-只读状态，不写库；模型措辞不能反写这里。position 是短句立场，不是台词模板。
+只读状态，不写库。模型只提议语义；这里不执行、不改个人史。
 """
 from __future__ import annotations
 
@@ -12,54 +12,60 @@ def _interest_name(i: dict) -> str:
             or i.get("note") or "").strip()
 
 
+def _bigrams(s: str) -> set[str]:
+    s = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", s or "")
+    return {s[i:i + 2] for i in range(max(0, len(s) - 1))}
+
+
+def _overlap(a: str, b: str) -> int:
+    return len(_bigrams(a) & _bigrams(b))
+
+
+def _match_commitment(text: str, topic: str, commitments: list[dict]) -> dict | None:
+    """只有被问的事和某条承诺有实际词面重叠才算，不能拿唯一一条硬认。"""
+    blob = f"{text} {topic}"
+    best, score = None, 0
+    for c in commitments:
+        s = _overlap(blob, c.get("text") or "")
+        if s > score:
+            best, score = c, s
+    return best if score >= 2 else None
+
+
 def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
           boundaries: list[dict], running: list[dict],
           failures: list[dict] | None = None,
           commitments: list[dict] | None = None,
-          recent: list[dict] | None = None, text: str = "") -> dict:
+          recent: list[dict] | None = None, text: str = "",
+          meta: dict | None = None) -> dict:
     act = (u.get("discourse") or "chat").strip()
-    need = (u.get("need") or "none").strip()
+    purpose = (u.get("purpose") or "").strip()
+    legacy_chat = (not purpose and (u.get("need") or "") == "chat"
+                   and not re.search(r"(最近|这阵子).{0,6}(琢磨|折腾|想做|打算)|想做什么|想做的事",
+                                     f"{u.get('focus','')} {text}"))
     focus = (u.get("focus") or "").strip()
+    topic = (u.get("topic") or focus or "").strip()
     failures = failures or []
     recent = recent or []
     commitments = commitments or []
-    # 追问句本身没有话题，沿用最近一条助手发言作为当前话题
-    if re.match(r"^(为什么|怎么|那|然后|所以|原因)", focus):
-        for t in reversed(recent):
-            if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
-                focus = t["text"].strip()[:60]
-                break
+    meta = meta or {}
     names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
     unc = float(affect.get("uncertainty", 0.3))
     blob = (focus + " " + (text or "")).strip()
 
-    if re.search(r"(你答应|我答应|谁答应|是你.{0,6}还是我|责任归属)", blob):
-        stance = "clarify_ownership"
-        if len(commitments) == 1:
-            position = f"是我答应的：{commitments[0].get('text','')[:30]}；不是你答应的。"
-            basis = ["承诺记录属于凯伦"]
-        elif len(commitments) > 1:
-            position = "我这边有几条承诺，你指的是哪一条？"
-            basis = ["多条承诺，指代不明确"]
-        else:
-            position = "记录里没有对应的承诺，我不确定你在指哪件事。"
-            basis = ["没有对应承诺记录"]
-        needs = ["records", "projects"]
-
-    elif act == "hypothetical":
+    if act == "hypothetical":
         stance = "answer_hypothetical"
-        if boundaries:
-            position = "如果只是问着玩，我不会当成真的；但涉及越界的话，我会说明我的边界。"
-            basis = ["有生效边界"]
-        else:
-            position = "没发生过的事我不预先生气；真遇到我会看具体内容和场合再反应。"
-            basis = ["没有已发生的冲突记录"]
+        position = ("如果只是问着玩，我不会当成真的；真遇到我会看具体内容和场合再反应。"
+                    if not boundaries else
+                    "如果只是问着玩，我不会当成真的；但涉及越界的话，我会说明我的边界。")
+        basis = ["假设不等于已发生"]
         needs = ["affect_words"]
 
-    elif act == "quotation" and re.search(r"(刚才|原话|我说过|我上一句|前面我说)", blob):
+    elif act == "quotation" and (purpose == "recall" or re.search(
+            r"(刚才|原话|上一句|我说了什么|前面我说)", blob)):
         stance = "recall_recent"
-        position = "我按刚才的对话原样说，不把现在的问句当证据。"
-        basis = ["按事件顺序取当前这句之前的发言"]
+        position = "我按当前这句之前的实际发言原样说，不把现在的问句当证据。"
+        basis = ["按事件 id 取当前这句之前的用户发言"]
         needs = ["recent", "records"]
 
     elif act == "quotation":
@@ -68,50 +74,77 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["转述不等于用户此刻的评价"]
         needs = ["affect_words"]
 
-    elif act == "evaluation_actual":
+    elif purpose == "boundary" or re.search(r"(没让你|不用你|别催|不要催|不是让你)", blob):
+        stance = "acknowledge_boundary"
+        c = (_match_commitment(text, meta.get("topic") or topic, commitments)
+             or (commitments[0] if len(commitments) == 1 else None))
+        if c:
+            position = (f"我没有催你；「{c.get('text','')[:24]}」是我自己的事，"
+                        "进度由我自己记着。")
+            basis = ["承诺属于凯伦，用户没有催办义务"]
+        else:
+            position = "我没有催你；这是我自己的进度，不需要你催。"
+            basis = ["用户表达了边界"]
+        needs = ["records"]
+
+    elif act == "evaluation" or purpose == "evaluation":
         if failures:
-            stance = "acknowledge_specific"
             err = (failures[0].get("error") or "")[:50]
-            position = f"如果指的是上次没做成的那个项目，我承认：{err}。"
-            basis = [f"上次失败：{err}"]
-        elif any(("语言" in (b.get("object_id") or "")) or
-                 ("尊重" in (b.get("claim") or "")) for b in boundaries):
-            stance = "ask_specifics"
-            position = "这评价太笼统，我想知道具体指哪件事；没有依据的标签我不接受。"
-            basis = ["已有边界，且没有对应的失败记录"]
+            stance = "acknowledge_specific"
+            position = f"这次确实没做成：{err}。这是我该认的，不推给转述或别人。"
+            basis = [f"真实失败记录：{err}"]
         else:
             stance = "ask_specifics"
-            position = "我想知道具体指哪一件事；如果是真的，我会改。"
+            position = "我想知道具体指哪件事；如果是真的，我会改。"
             basis = ["没有对应的失败记录，先要具体依据"]
         needs = ["affect_words", "records"]
 
-    elif need == "chat" and not re.search(
-            r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试|近况|最近|琢磨)", blob):
-        commitments = commitments or []
-        if commitments:
+    elif purpose == "ownership" or re.search(
+            r"(你答应|我答应|谁答应|谁的约定|还是我的|责任归属)", blob):
+        c = _match_commitment(text, topic, commitments)
+        stance = "clarify_ownership"
+        if c:
+            position = f"是我答应的：{c.get('text','')[:30]}；不是你答应的。"
+            basis = ["承诺记录与被问的事匹配"]
+            needs = ["records", "projects"]
+        elif commitments:
+            position = "我这边有承诺，但你问的这件事和我记录里的对不上；你指的是哪一条？"
+            basis = ["没有匹配的承诺，不能拿无关的一条认领"]
+            needs = ["records"]
+        else:
+            position = "记录里没有对应的承诺，我不确定你在指哪件事。"
+            basis = ["没有对应承诺记录"]
+            needs = ["records"]
+
+    elif purpose == "companionship" or legacy_chat or re.search(
+            r"(只想聊|陪我|聊会儿|不想干活|不想工作)", blob):
+        c = (_match_commitment(text, meta.get("topic") or topic, commitments)
+             or (commitments[0] if len(commitments) == 1 else None))
+        if c:
             stance = "negotiate_time"
-            position = (f"我还答应着「{commitments[0].get('text','')[:30]}」，那是我自己的事；"
-                        "我先陪你一会儿，再继续做我的，不会催你。")
-            basis = ["有未完成承诺（凯伦自己答应的事）：" + (commitments[0].get("text") or "")[:30]]
-            needs = ["projects", "records", "affect_words"]
+            position = (f"我还答应着「{c.get('text','')[:26]}」，那是我自己的事；"
+                        "我可以先陪你聊一会儿，之后继续做我的，不会催你。")
+            basis = ["有未完成承诺（凯伦自己的事）"]
+            needs = ["projects", "records"]
+        elif commitments:
+            stance = "negotiate_time"
+            position = ("我手头还有自己答应的事；我可以先陪你聊一会儿，"
+                        "之后继续做我的，不会催你。")
+            basis = ["有未完成承诺，但当前话题没有点名是哪一条"]
+            needs = ["projects", "records"]
         elif running:
             stance = "brief_chat"
             position = f"「{running[0]['title']}」是我手上正在做的事；我先陪你聊一会儿，之后接着做我的。"
             basis = [f"凯伦有进行中的项目：{running[0]['title']}"]
-            needs = ["projects", "affect_words"]
+            needs = ["projects"]
         else:
             stance = "stay_and_chat"
             position = "现在没有必须马上做的事，可以陪你聊一会儿。"
             basis = ["当前没有进行中的项目"]
-            needs = ["projects", "affect_words"]
+            needs = ["affect_words"]
 
-    elif re.search(r"(名字|叫什么|称呼)", focus):
-        stance = "hold_name"
-        position = "这个名字我暂时没想改，也没形成特别偏好；就先这样。"
-        basis = ["身份事实；没有改名请求"]
-        needs = ["identity"]
-
-    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试|近况|最近|琢磨)", blob):
+    elif purpose == "autonomy_plan" or re.search(
+            r"(最近|这阵子).{0,6}(琢磨|折腾|想做|打算|忙什么|干什么)|想做什么|想做的事", blob):
         if running:
             nxt = (running[0].get("next_steps") or [""])[0]
             stance = "continue_project"
@@ -132,13 +165,48 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         else:
             stance = "explore_trial"
             position = "可以试一点新方向，比如数字创作或小工具，但还没定。"
-            basis = ["没有既有兴趣；作为试行意向，不是已会的事"]
+            basis = ["没有既有兴趣；只是试行意向"]
             needs = ["affect_words"]
 
-    elif u.get("intent") == "work":
+    elif purpose == "identity_pref" or re.search(r"(名字|叫什么|称呼)", blob):
+        stance = "hold_name"
+        position = "这个名字我暂时没想改，也没形成特别偏好；就先这样。"
+        basis = ["身份事实；没有改名请求"]
+        needs = ["identity"]
+
+    elif purpose == "explanation" or re.match(r"^(为什么|怎么|原因)", focus):
+        prev_topic = (meta.get("topic") or "").strip()
+        if not prev_topic:
+            for t in reversed(recent):       # 老历史无元信息时，只把它当话题线索
+                if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
+                    prev_topic = t["text"].strip()[:50]
+                    break
+        if re.search(r"(名字|称呼)", prev_topic):
+            stance = "hold_name"
+            position = "名字我没有特别偏好，也没想改；刚才就是这么个看法。"
+            basis = [f"上一话题：{prev_topic}"]
+            needs = ["identity"]
+        elif prev_topic:
+            stance = "explain_previous"
+            position = f"上一轮说的是「{prev_topic}」；我按那个话题继续解释，不把现在的问句当事实。"
+            basis = [f"上一轮已核准话题：{prev_topic}"]
+            needs = ["recent"]
+        else:
+            stance = "clarify_referent"
+            position = "我不确定你指的是哪一句，先问清楚再回答。"
+            basis = ["没有上一轮话题元信息"]
+            needs = ["recent"]
+
+    elif purpose == "recall":
+        stance = "recall_recent"
+        position = "我按当前这句之前的实际发言原样说，不把现在的问句当证据。"
+        basis = ["按事件 id 取当前这句之前的用户发言"]
+        needs = ["recent", "records"]
+
+    elif u.get("intent") == "work" or purpose == "execute":
         stance = "work_request"
         position = "这是明确请求，按能力和授权范围处理。"
-        basis = ["明确请求"]
+        basis = ["肯定、明确的执行请求"]
         needs = ["projects", "records"]
 
     elif names and re.search(r"(索引|资料|检索|项目|工作|整理)", blob):
@@ -153,13 +221,13 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["没有相关兴趣或边界记录"]
         needs = ["affect_words"]
 
-    if boundaries and act != "hypothetical":
+    if boundaries and act not in ("hypothetical", "quotation"):
         basis.append("边界：" + (boundaries[0].get("claim") or "")[:40])
     if unc >= 0.6:
         basis.append("当前不确定感较高")
 
     return {"stance": stance, "position": position,
             "basis": "；".join(basis) or "当前没有更多依据",
-            "needs": needs, "uncertainty": round(unc, 2),
-            "focus_used": focus[:60],
-            "confidence": 0.75 if act in ("chat", "question") else 0.85}
+            "needs": needs, "purpose": purpose, "topic": topic,
+            "uncertainty": round(unc, 2), "focus_used": focus[:60],
+            "confidence": 0.82 if act in ("chat", "question") else 0.9}

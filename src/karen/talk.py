@@ -22,6 +22,11 @@ from .core import new_id
 INTENTS = ("chat", "work", "correct", "revoke", "question")
 DISCOURSES = ("chat", "question", "hypothetical", "quotation",
               "evaluation", "request")
+PURPOSES = ("identity_pref", "autonomy_plan", "companionship", "recall",
+            "ownership", "evaluation", "rule_change", "explanation",
+            "smalltalk", "execute", "boundary", "other")
+REFERENCES = ("current", "previous_topic", "previous_statement",
+              "third_party", "none")
 
 
 def _str(v, n: int) -> str:
@@ -29,13 +34,11 @@ def _str(v, n: int) -> str:
 
 
 def _enum(v, allowed):
+    """严格单值：只接受白名单里的一个值；'a|b' 这种模板串视为无效。"""
     if not isinstance(v, str):
         return None
-    for part in v.split("|"):
-        p = part.strip()
-        if p in allowed:
-            return p
-    return None
+    p = v.strip()
+    return p if p in allowed else None
 
 TEMP_HINTS = ("今天", "这次", "这回", "暂时", "先别", "一会儿")
 
@@ -59,17 +62,26 @@ def _parse(text: str) -> dict:
         return {"valid": False, "reason": "intent 不合法"}
     disc = _enum(obj.get("discourse"), DISCOURSES)
     need = _enum(obj.get("need"), ("chat", "help", "none"))
+    purpose = _enum(obj.get("purpose"), PURPOSES)
+    reference = _enum(obj.get("reference"), REFERENCES)
     focus = _str(obj.get("focus"), 80)
     if "|" in focus:
         focus = ""
+    topic = _str(obj.get("topic"), 60)
+    if "|" in topic:
+        topic = ""
     return {"valid": True, "intent": obj["intent"],
             "target": _str(obj.get("target"), 200) or None,
             "action": _str(obj.get("action"), 80) or None,
             "content": _str(obj.get("content"), 300),
             "claim": _str(obj.get("claim"), 300),
             "temporary": bool(obj.get("temporary")),
-            "discourse": disc if disc in DISCOURSES else None,
+            "discourse": disc,
             "focus": focus,
+            "purpose": purpose,
+            "topic": topic,
+            "reference": reference,
+            "confidence": obj.get("confidence") if isinstance(obj.get("confidence"), (int, float)) else None,
             "need": need if need in ("chat", "help", "none") else "none",
             "understanding": _str(obj.get("understanding"), 300)}
 

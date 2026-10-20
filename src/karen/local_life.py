@@ -198,56 +198,109 @@ class LocalChat:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
         return "\n\n".join(parts)
 
-    def _judged_context(self, text: str, u: dict, j: dict, uid: int | None = None) -> str:
-        """只给这一轮判断需要的事实；不再整包塞数值/兴趣/禁令。"""
-        parts = [f"本轮方式：{j['stance']}\n你的立场：{j['position']}"]
-        turns = payload.recent_turns(self.rt.store, 8)
-        if uid is not None:
-            rows = list(self.rt.store.conn.execute(
-                "SELECT id, payload FROM events WHERE kind='user_message' AND id<? "
-                "ORDER BY id DESC LIMIT 3", (uid,)))
-            prev = []
-            for r in reversed(rows):
-                try:
-                    t = json.loads(r["payload"]).get("text", "").strip()
-                except Exception:                    # noqa: BLE001
-                    t = ""
+    def _last_assistant_meta(self, before: int | None = None) -> dict:
+        q = ("SELECT payload FROM events WHERE kind='assistant_message'"
+             + (" AND id<?" if before else "") + " ORDER BY id DESC LIMIT 1")
+        row = self.rt.store.conn.execute(q, ((before,) if before else ())).fetchone()
+        if not row:
+            return {}
+        try:
+            p = json.loads(row["payload"])
+        except Exception:                            # noqa: BLE001
+            return {}
+        return p.get("meta") if isinstance(p.get("meta"), dict) else {}
+
+    def _dialog_facts(self, uid: int | None, limit: int = 8) -> list[dict]:
+        """只把用户原话和助手当轮已核准元信息带回来；不回读生成正文当立场。"""
+        q = "SELECT id,kind,payload FROM events WHERE kind IN ('user_message','assistant_message')"
+        args: list = []
+        if uid:
+            q += " AND id<?"
+            args.append(uid)
+        q += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        out = []
+        for r in reversed(list(self.rt.store.conn.execute(q, args))):
+            try:
+                p = json.loads(r["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if r["kind"] == "user_message":
+                t = (p.get("text") or "").strip()
                 if t:
-                    prev.append(f"[事件{r['id']}] {t[:60]}")
-            if prev:
-                parts.append("更早的用户发言（按事件 id，当前问题不算）：\n" + "\n".join(prev))
-        if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
-            turns = turns[:-1]
-        hist = []
-        for i, t in enumerate(turns[-4:]):
-            last = (i == len(turns[-4:]) - 1)
-            if t["role"] == "user":
-                hist.append(f"用户：{t['text'][:70]}")
-            elif last:
-                hist.append(f"（我刚说的，是当前观点）{t['text'][:70]}")
+                    out.append({"role": "user", "id": r["id"], "text": t[:80]})
             else:
-                hist.append(f"（更早说过）{t['text'][:70]}")
+                m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
+                if m.get("topic") or m.get("position"):
+                    out.append({"role": "karen", "id": r["id"],
+                                "topic": (m.get("topic") or "")[:50],
+                                "position": (m.get("position") or "")[:80],
+                                "stance": m.get("stance") or ""})
+        return out
+
+    def _previous_user_text(self, uid: int) -> str:
+        row = self.rt.store.conn.execute(
+            "SELECT payload FROM events WHERE kind='user_message' AND id<? "
+            "ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+        if not row:
+            return ""
+        try:
+            return (json.loads(row["payload"]).get("text") or "").strip()[:120]
+        except Exception:                            # noqa: BLE001
+            return ""
+
+    def _judged_context(self, text: str, u: dict, j: dict, uid: int | None = None) -> str:
+        """只给这一轮判断需要的事实；当前问句不冒充历史证据。"""
+        meta = self._last_assistant_meta(before=uid)
+        purpose = j.get("purpose") or u.get("purpose") or ""
+        parts = [f"本轮方式：{j['stance']}", f"本轮语义：{purpose}；方式：{j['stance']}\n凯伦的立场：{j['position']}"]
+        if meta:
+            parts.append("上一轮已核准元信息（话题/立场，不是历史事实）："
+                         f"话题「{meta.get('topic','')}」；立场「{meta.get('position','')}」")
+        facts = self._dialog_facts(uid)
+        hist = []
+        for f in facts[-6:]:
+            if f["role"] == "user":
+                hist.append(f"用户[事件{f['id']}]：{f['text']}")
+            else:
+                hist.append(f"凯伦上一轮（当前观点，不是历史事实）：{f['topic']}｜{f['position']}")
         if hist:
-            parts.append("最近对话：\n" + "\n".join(hist))
+            parts.append("对话事实（用户原话按事件 id；凯伦侧只取元信息）：\n" + "\n".join(hist))
         needs = set(j.get("needs") or [])
         tags = self._topic(text)
         if "physical" in tags:
             parts.append("环境事实：数字房间是当前活动空间，但没有肉身、没有过去拥有的桌子；"
                          "可以觉得够用、想扩大 workspace、想学数字能力，也可以暂不想；"
                          "想不想和能不能授权分开；不要编户外运动或身体活动。")
-        if "identity" in tags or "identity" in needs:
+        if "identity" in tags or "identity" in needs or purpose == "identity_pref":
             parts.append("事实：名字是凯伦，由用户在本机搭建；没有出生经历或外部生活；"
                          "名字偏好没有既定答案。")
+        if purpose == "explanation":
+            parts.append("这是对上一话题的解释追问；按上一轮已核准话题继续，不要复述用户这一句当事实。")
+        if purpose == "recall" or j["stance"] == "recall_recent":
+            prev = []
+            if uid:
+                rows = list(self.rt.store.conn.execute(
+                    "SELECT id,payload FROM events WHERE kind='user_message' AND id<? "
+                    "ORDER BY id DESC LIMIT 2", (uid,)))
+                for r in reversed(rows):
+                    try:
+                        t = json.loads(r["payload"]).get("text", "").strip()
+                    except Exception:                # noqa: BLE001
+                        t = ""
+                    if t:
+                        prev.append(f"[事件{r['id']}] {t[:80]}")
+            parts.append("可核对的原话（当前问题不是证据）：\n" + ("\n".join(prev) or "（没有更早发言）"))
         if "records" in needs:
-            turns_u = [t["text"] for t in payload.recent_turns(self.rt.store, 8)
-                       if t["role"] == "user" and t["text"].strip() != text.strip()][-3:]
             parts.append("真实记录：\n" + self._records_text()
-                         + "\n消息保存事实：每轮消息会写进本机历史，但普通聊天不构成永久约定。"
-                           "最近用户说过：" + ("；".join(x[:50] for x in turns_u) or "（没有更早发言）"))
+                         + "\n消息保存事实：每轮消息会写进本机历史，但普通聊天不构成永久约定。")
         if "projects" in needs:
             arr = resident.snapshot(self.rt.store, self.projects)
             bits = [f"进行中：{p['title']}" for p in arr["running"][:2]]
             bits += [f"最近完成：{p['title']}" for p in arr["done"][-2:]]
+            if arr.get("blocked"):
+                bits += [f"失败待处理：{p['title']}（{p.get('error','')[:30]}）"
+                         for p in arr["blocked"][:2]]
             parts.append("项目事实：\n" + ("\n".join(bits) or "（没有进行中或已完成项目）"))
         if "interests" in needs:
             names = [i.get("object") or i.get("object_id") or "" for i in
@@ -260,11 +313,11 @@ class LocalChat:
                 resident.snapshot(self.rt.store, self.projects)))
         d = self._discourse(text)
         if d["act"] == "hypothetical":
-            parts.append("这句是假设/问反应；按假设回答一句，不写进记录。")
-        elif d["act"] == "quotation" and j.get("stance") != "recall_recent":
+            parts.append("这句是假设/问反应；按假设回答，不写进记录。")
+        elif d["act"] == "quotation" and j.get("stance") not in ("recall_recent", "comment_on_quote"):
             parts.append("这句是转述别人的话；先点明“那是别人说的”。")
         elif d["act"] == "evaluation_actual":
-            parts.append("这句是用户此刻的真实评价；回应这条评价本身。")
+            parts.append("这句是用户此刻的真实评价，不是转述；直接回应这条评价，不要说“别人说的”。")
         parts.append("归属：承诺和进行中的项目是凯伦自己答应的/在做的；"
                      "用户不想工作是用户自己的状态，不要把凯伦的任务推给用户去完成。")
         rules = self._active_rules()
@@ -280,20 +333,27 @@ class LocalChat:
         ctx = "\n".join(f"{'用户' if t['role']=='user' else '凯伦'}：{t['text'][:60]}"
                         for t in turns[-3:] if t["text"].strip() != text.strip())
         r = self.gen.generate(
-            "把用户这句话拆成意图。只输出一个 JSON 对象；每个字段只填一个值，"
+            "把用户这句话拆成语义。只输出一个 JSON 对象；每个字段只填一个值，"
             "不要照抄竖线候选，不要输出多个值。\n"
             'intent 取值：chat / work / correct / revoke / question\n'
             'discourse 取值：chat / question / hypothetical / quotation / evaluation / request\n'
             'need 取值：chat / help / none\n'
-            "示例：{\"intent\":\"chat\",\"target\":\"\",\"action\":\"\",\"claim\":\"\","
-            "\"temporary\":false,\"discourse\":\"question\",\"focus\":\"名字偏好\","
-            "\"need\":\"none\",\"understanding\":\"问对名字是否满意\"}",
+            "purpose 只填一个：identity_pref（名字/身份偏好）、autonomy_plan（她自己接下来想做什么）、"
+            "companionship（想聊/陪伴）、recall（问刚才/原话）、ownership（谁答应/谁的约定）、"
+            "evaluation（对凯伦的真实评价）、rule_change（立/改/撤销规则）、explanation（为什么/解释）、"
+            "smalltalk（寒暄）、execute（明确要她做事）、boundary（表达边界/拒绝）、other\n"
+            "reference 只填一个：current / previous_topic / previous_statement / third_party / none\n"
+            "示例：{\"intent\":\"chat\",\"purpose\":\"explanation\",\"topic\":\"名字偏好\","
+            "\"reference\":\"previous_topic\",\"discourse\":\"question\",\"need\":\"none\","
+            "\"focus\":\"为什么对名字是这个看法\",\"target\":\"\",\"action\":\"\",\"claim\":\"\","
+            "\"temporary\":false,\"understanding\":\"追问上一轮名字看法的原因\"}",
             (f"最近对话（供指代/话题延续）：\n{ctx}\n\n" if ctx else "")
-            + f"用户说：{text}", max_tokens=200, temperature=0.2)
+            + f"用户说：{text}", max_tokens=220, temperature=0.2)
         u = _parse(r["text"])
         if not u.get("valid"):
             u = {"valid": True, "intent": "chat", "target": None, "action": None,
-                 "claim": "", "temporary": False,
+                 "claim": "", "temporary": False, "purpose": None, "topic": "",
+                 "reference": None, "confidence": None,
                  "understanding": (r["text"] or "")[:60]}
         # 明确写在句子里的 workspace 路径优先：小模型常漏字段，路径是可核对的硬信息。
         m = re.search(r"([\w\-./]+\.(?:md|txt|json|py))", text)
@@ -323,6 +383,55 @@ class LocalChat:
             u["discourse"] = d["act"]
         u["polarity"] = d["polarity"]
         u["need"] = d["need"] or (u.get("need") if u.get("need") in ("chat", "help") else "none")
+        purpose = u.get("purpose")
+        # 只在模型没给/给了 other 时做类型兜底；硬边界（规则、边界、真实评价）始终由内核核对
+        if not purpose or purpose == "other":
+            if re.search(r"(名字|称呼|叫什么)", text):
+                purpose = "identity_pref"
+            elif re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作|今天不想)", text):
+                purpose = "companionship"
+            elif re.search(r"(最近|这阵子).{0,6}(琢磨|折腾|想做|打算|忙什么|干什么)", text):
+                purpose = "autonomy_plan"
+            elif re.search(r"(刚才|原话|上一句|我说了什么|前面我说)", text):
+                purpose = "recall"
+            elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
+                purpose = "ownership"
+            elif re.search(r"(为什么|怎么这么想|原因|解释)", text):
+                purpose = "explanation"
+            elif re.search(r"(你好|嗨|在吗|早上好|晚上好)", text):
+                purpose = "smalltalk"
+            else:
+                purpose = {"work": "execute", "question": "other",
+                           "correct": "rule_change", "revoke": "rule_change"}.get(
+                               u.get("intent"), "smalltalk")
+        if re.search(r"(没让你|不用你|别催|不要催|没让你催|不是让你)", text):
+            purpose = "boundary"
+            u["intent"] = "chat"
+            u["discourse"] = "chat"
+        if re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作)", text):
+            purpose = "companionship"
+            u["intent"] = "chat"
+        if re.search(r"(最近|这阵子).{0,6}(琢磨|折腾|想做|打算|忙什么|干什么)", text):
+            purpose = "autonomy_plan"
+        if u["intent"] in ("correct", "revoke"):
+            purpose = "rule_change"
+        elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
+            purpose = "ownership"
+        elif re.search(r"(刚才|原话|上一句|我说了什么|前面我说)", text) \
+                and not re.search(r"(名字|称呼)", text):
+            purpose = "recall"
+            u["reference"] = "previous_statement"
+        elif purpose == "rule_change" and not re.search(
+                r"(以后|下次|记住|别再|不要|撤销|收回|取消)", text):
+            purpose = "other"
+        if d["act"] == "evaluation_actual":
+            purpose = "evaluation"
+        elif d["act"] == "quotation" and u["intent"] not in ("correct", "revoke") \
+                and purpose != "recall":
+            purpose = "other"
+        u["purpose"] = purpose
+        u["topic"] = (u.get("topic") or u.get("focus") or text)[:60]
+        u["reference"] = u.get("reference") or "current"
         foc = (u.get("focus") or "").strip()
         if not foc:
             und = (u.get("understanding") or "").strip()
@@ -458,8 +567,10 @@ class LocalChat:
         ).fetchall()
         return [r["claim"] for r in rows if r["claim"]]
 
-    def _language_rule(self, text: str, revoke: bool = False) -> tuple[str, str]:
-        """措辞类纠正没有世界对象，单独存一条语言规则；重启后仍生效。"""
+    def _language_rule(self, text: str, revoke: bool = False,
+                       uid: int | None = None) -> tuple[str, str]:
+        """措辞类纠正没有世界对象，单独存一条语言规则；保存用户原话与来源事件。"""
+        self._pending = []
         rows = [dict(r) for r in self.rt.store.conn.execute(
             "SELECT id, claim FROM boundaries WHERE status='active' AND object_id='language'"
             " ORDER BY id")]
@@ -485,30 +596,42 @@ class LocalChat:
                 self.rt.store.conn.execute(
                     "UPDATE boundaries SET status='revoked' WHERE id=?", (targets[0]["id"],))
                 self.rt.store.append("correction", "user", "human_testimony",
-                                     {"revoked": 1, "claim": targets[0]["claim"]},
-                                     episode="talk")
+                                     {"revoked": 1, "claim": targets[0]["claim"],
+                                      "source_event": uid}, episode="talk")
                 kept = [r["claim"][:20] for r in rows if r["id"] != targets[0]["id"]]
                 return ("撤销约定", f"撤销了「{targets[0]['claim'][:30]}」；"
                                    + (f"仍保留：{'；'.join(kept)}" if kept else "没有其他措辞规则"))
+            if not targets and re.search(r"(刚才那|上一条|这条|最近那条)", text) and rows:
+                t = rows[-1]
+                self.rt.store.conn.execute(
+                    "UPDATE boundaries SET status='revoked' WHERE id=?", (t["id"],))
+                self.rt.store.append("correction", "user", "human_testimony",
+                                     {"revoked": 1, "claim": t["claim"],
+                                      "source_event": uid}, episode="talk")
+                kept = [r["claim"][:20] for r in rows if r["id"] != t["id"]]
+                return ("撤销约定", f"撤销了「{t['claim'][:30]}」；"
+                                   + (f"仍保留：{'；'.join(kept)}" if kept else "没有其他措辞规则"))
             if len(targets) > 1:
                 names = " / ".join(r["claim"][:20] for r in targets)
-                return "需要确认", f"你指的是哪一条：{names}？（我还没撤销任何一条）"
+                return "需要确认", f"你指的是哪一条：{names}？（说特征，我还没撤销任何一条）"
             if not targets and len(rows) == 1:
+                self._pending = [rows[0]["id"]]
                 return ("需要确认", f"你指的是「{rows[0]['claim'][:24]}」这条吗？"
                                    "（我还没撤销）")
             if not targets and len(rows) > 1:
                 return ("需要确认", "你指的是哪一条："
-                        + " / ".join(r["claim"][:20] for r in rows) + "？（我还没撤销任何一条）")
+                        + " / ".join(r["claim"][:20] for r in rows) + "？（说特征，我还没撤销任何一条）")
             return ("撤销约定", "没找到对应规则，未撤销；当前生效："
                                + ("；".join(r["claim"][:20] for r in rows) or "无"))
         with self.rt.store.tx():
             self.rt.store.conn.execute(
-                "INSERT INTO boundaries(at, object_id, action, note, origin, kind, status, claim)"
-                " VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO boundaries(at, object_id, action, note, origin, kind, status,"
+                " claim, source_event) VALUES(?,?,?,?,?,?,?,?,?)",
                 (self.rt.clock.now(), "language", "speak", text[:200], "user",
-                 "requirement", "active", text[:200]))
+                 "requirement", "active", text[:200], uid))
             self.rt.store.append("correction", "user", "human_testimony",
-                                 {"text": text[:200], "scope": "language"}, episode="talk")
+                                 {"text": text[:200], "scope": "language",
+                                  "source_event": uid}, episode="talk")
         return "记下这条规矩", f"记下了：{text[:60]}"
 
     # ------------------------------------------------------------ say
@@ -516,23 +639,71 @@ class LocalChat:
         text = text.strip()[:400]
         uid = self.rt.store.append("user_message", "user", "human_testimony",
                                    {"text": text}, episode="talk")
+        prev_meta = self._last_assistant_meta(before=uid)
+        pend = prev_meta.get("pending_rule_ids") or []
+        if pend and re.match(r"^\s*(对|是|没错|就它|好)", text):
+            rows = [dict(r) for r in self.rt.store.conn.execute(
+                "SELECT id,claim FROM boundaries WHERE status='active' AND id IN (%s)"
+                % ",".join("?" * len(pend)), pend)]
+            for r in rows:
+                self.rt.store.conn.execute(
+                    "UPDATE boundaries SET status='revoked' WHERE id=?", (r["id"],))
+            self.rt.store.append("correction", "user", "human_testimony",
+                                 {"revoked": len(rows), "ids": pend, "source_event": uid},
+                                 episode="talk")
+            reply = (f"撤销了「{rows[0]['claim'][:30]}」" if rows else "这条已经不在了，没有可撤销的")
+            self.rt.store.append("assistant_message", "karen", "self_report",
+                                 {"text": reply, "intent": "revoke",
+                                  "meta": {"topic": "措辞规则", "stance": "revoke_rule",
+                                           "position": reply}}, episode="talk")
+            return {"reply": reply, "intent": "revoke", "decision": "撤销约定",
+                    "work": None, "seconds": 0.0, "local": True, "u": {}}
+        if pend and re.match(r"^\s*(不是|不对|另一条|别的)", text):
+            rows = [dict(r) for r in self.rt.store.conn.execute(
+                "SELECT id,claim FROM boundaries WHERE status='active' AND object_id='language'"
+                " ORDER BY id")]
+            reply = "那是哪一条：" + " / ".join(r["claim"][:20] for r in rows)
+            self.rt.store.append("assistant_message", "karen", "self_report",
+                                 {"text": reply, "intent": "revoke",
+                                  "meta": {"topic": "措辞规则", "stance": "clarify_rule",
+                                           "position": reply,
+                                           "pending_rule_ids": [r["id"] for r in rows]}},
+                                 episode="talk")
+            return {"reply": reply, "intent": "revoke", "decision": "需要确认",
+                    "work": None, "seconds": 0.0, "local": True, "u": {}}
         u = self.understand(text)
         # 保守核对：没有明确规则/请求词的问句，不能被模型判成纠正或派活
         asks = text.rstrip().endswith(("吗", "？", "?"))
         rule_mark = re.search(r"(以后|下次|记住|别再|不要|撤销|收回|取消刚才)", text)
         req_mark = re.search(r"(帮我|给我|请|做一个|建立|整理一下|生成|检索|算一下)", text)
+        neg_exec = re.search(r"(没让你|不用你|别催|不要催|不想干活|不想工作|"
+                             r"别做|不用做|不要做|别整理|不用整理|不需要你)", text)
+        if neg_exec and u["intent"] == "work":
+            u["intent"] = "chat"
+            u["purpose"] = "boundary" if re.search(r"(没让你|不用你|别催|不要催)", text) \
+                else "companionship"
         if u["intent"] in ("correct", "revoke") and not rule_mark:
             u["intent"] = "question" if asks else "chat"
         if asks and u["intent"] in ("work", "correct", "revoke") and not (rule_mark or req_mark):
             u["intent"] = "question"
+        if u.get("purpose") == "rule_change" and u["intent"] not in ("correct", "revoke"):
+            u["purpose"] = "other"
+        if re.search(r"(刚才|原话|上一句|我说了什么)", text) \
+                and not re.search(r"(名字|称呼)", text) \
+                and u["intent"] not in ("correct", "revoke"):
+            u["purpose"] = "recall"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
         imperative = bool(re.search(r"(帮我|给我|请|写一|做一个|建立|建个|整理一下|去重|"
                                     r"生成|总结一下|计算|算一下|检索|建索引)", text))
         if (u["intent"] in ("chat", "question") and plan.get("capability")
                 and not plan.get("missing") and not plan.get("unsupported")
+                and not neg_exec
+                and (u.get("purpose") == "execute" or imperative
+                     or plan.get("capability") == "arithmetic")
                 and (imperative or plan.get("capability") == "arithmetic")):
-            u["intent"] = "work"          # 只有明确请求才当执行，提问本身不动手
+            u["intent"] = "work"          # 只有肯定、明确的请求才当执行
         elif (u["intent"] in ("chat", "question") and plan.get("unsupported")
+              and not neg_exec
               and re.search(r"(帮我|给我|请|写一|做一个|能不能|可以帮我|替我)", text)):
             u["intent"] = "work"          # 明确请求但超出能力：要如实说未支持
         decision, extra, work = "回应", "", None
@@ -552,7 +723,7 @@ class LocalChat:
                              failures=snap.get("blocked") or [],
                              commitments=commits,
                              recent=payload.recent_turns(self.rt.store, 6),
-                             text=text)
+                             text=text, meta=prev_meta)
         if u["intent"] in ("chat", "question"):
             decision = f"{j['stance']}：{j['basis']}"
             if re.search(r"(记录|记住|记得|约定|永久)", text):
@@ -604,13 +775,19 @@ class LocalChat:
                 decision, extra = self.talker._decide(u, text)
             else:
                 decision, extra = self._language_rule(
-                    u.get("claim") or text, revoke=(u["intent"] == "revoke"))
+                    text, revoke=(u["intent"] == "revoke"), uid=uid)
             if lang_receipt:
                 # 纠正/撤销是程序事实，不允许 NLG 改写成别的结论
-                reply = extra if decision in ("撤销约定", "需要确认") else extra
+                reply = extra
+                meta = {"topic": "措辞规则", "stance": "revoke_rule"
+                        if u["intent"] == "revoke" else "record_rule",
+                        "position": reply, "source_event": uid}
+                if getattr(self, "_pending", None):
+                    meta["pending_rule_ids"] = self._pending
                 self.rt.store.append("assistant_message", "karen", "self_report",
                                      {"text": reply, "intent": u["intent"],
-                                      "decision": decision, "receipt": extra},
+                                      "decision": decision, "receipt": extra,
+                                      "meta": meta},
                                      episode="talk")
                 return {"reply": reply, "intent": u["intent"], "decision": decision,
                         "work": None, "seconds": 0.0, "local": True, "u": u}
@@ -624,24 +801,50 @@ class LocalChat:
         decide_tail = "" if u["intent"] in ("chat", "question") else f"\n\n你的决定：{decision}"
         r = self.gen.generate(
             SYSTEM,
-            f"{prompt}\n\n用户刚才说：{text}{decide_tail}"
+            f"{prompt}\n\n当前用户这一句（只回答它；它不是更早的历史证据）：{text}{decide_tail}"
             f"{('；' + extra) if extra else ''}{fb_line}\n"
             "回答要求：先直接回答用户现在这句；可以有自己的看法，也可以说没想好；"
             "不要每轮汇报状态、记录或感谢，不要反问对方想聊什么；"
             "没有记录的经历不要编；假设和已发生分开。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
+        repair = ""
         if u["intent"] in ("chat", "question"):
-            need_self = j["stance"] in ("negotiate_time", "brief_chat", "clarify_ownership",
-                                        "continue_project", "explore_interest")
+            if j["stance"] == "acknowledge_specific":
+                err = ((snap.get("blocked") or [{}])[0].get("error") or "")
+                key = err[:4]
+                if re.search(r"(别人说|转述|那是别人|听说的)", reply):
+                    reply = j["position"]
+                    repair = "criticism_as_quotation"
+                elif key and key not in reply:
+                    reply = j["position"]
+                    repair = "failure_detail_dropped"
+            if j["stance"] == "clarify_ownership":
+                mc = talk_judge._match_commitment(text, u.get("topic") or "", commits)
+                if commits:
+                    key = ((mc or {}).get("text") or "")[:4]
+                    wrong = (not mc) and any((c.get("text") or "")[:4] in reply for c in commits)
+                    if (not mc and not re.search(r"(哪一条|对不上|不确定)", reply)) or wrong \
+                            or (key and key not in reply):
+                        reply = j["position"]
+                        repair = "ownership_fact_dropped"
+                elif not re.search(r"(哪一条|对不上|不确定|没有对应)", reply):
+                    reply = j["position"]
+                    repair = "ownership_no_record"
+            if j["stance"] == "recall_recent":
+                prev = self._previous_user_text(uid)
+                if prev and (prev[:10] not in reply or text[:6] in reply):
+                    reply = f"你刚才说的是：“{prev[:80]}”"
+                    repair = "recall_source_replaced"
+            need_self = j["stance"] in ("negotiate_time", "brief_chat",
+                                        "clarify_ownership", "continue_project",
+                                        "explore_interest")
             if need_self and not re.search(r"我", reply):
-                reply = j["position"]      # 参与约束被模型丢掉时，用已审定立场兜底
-            if j["stance"] == "negotiate_time" and not re.search(r"我的|我自己|我先", reply):
                 reply = j["position"]
-            if j["stance"] == "clarify_ownership" and len(commits) == 1:
-                key = (commits[0].get("text") or "")[:6]
-                if key and key not in reply:
-                    reply = j["position"]   # 归属必须带上被问的那件事，不能只说“我答应的”
+                repair = repair or "subject_dropped"
+            if j["stance"] == "negotiate_time" and not re.search(r"我的|我自己|我先|我答应", reply):
+                reply = j["position"]
+                repair = "participation_dropped"
         if u["intent"] == "work":
             ok = bool((work or {}).get("ok"))
             check = (work or {}).get("check")
@@ -653,14 +856,28 @@ class LocalChat:
                 reply = head + (("\n" + soft) if soft else "")
             else:
                 reply = head            # 未完成时不保留模型措辞，避免把失败说成成功
+        meta = {"topic": j.get("topic") or u.get("topic"),
+                "stance": j.get("stance"), "position": j.get("position"),
+                "purpose": u.get("purpose"), "source_event": uid,
+                "resolution": j.get("basis")}
+        if repair:
+            meta["repair"] = repair
+            self.rt.store.append("notice", "karen", "self_report",
+                                 {"kind": "expression_repair", "reason": repair,
+                                  "stance": j.get("stance"), "event": uid},
+                                 episode="talk")
         self.rt.store.append("assistant_message", "karen", "self_report",
                              {"text": reply, "intent": u["intent"],
-                              "decision": decision,
+                              "decision": decision, "meta": meta,
                               "receipt": (work or {}).get("check")}, episode="talk")
         return {"reply": reply, "intent": u["intent"], "decision": decision,
                 "work": work, "seconds": r["seconds"], "local": True,
-                "u": {"discourse": u.get("discourse"), "focus": u.get("focus"),
-                      "need": u.get("need"), "judge_focus": j.get("focus_used")}}
+                "repair": repair,
+                "u": {"discourse": u.get("discourse"), "purpose": u.get("purpose"),
+                      "topic": u.get("topic"), "reference": u.get("reference"),
+                      "focus": u.get("focus"), "need": u.get("need"),
+                      "judge_focus": j.get("focus_used"),
+                      "stance": j.get("stance")}}
 
     # ------------------------------------------------------------ choose
     def _state_text(self) -> str:
