@@ -48,12 +48,14 @@ def build() -> int:
             "state": s.get("state", {}),
             "input": s.get("input", ""),
             "context": [],
-            "decision": {"intent": s.get("expected", {}).get("intent"),
+            "decision": {"intent": s.get("expected", {}).get("intent") or "chat",
                          "verdict": s.get("expected", {}).get("verdict")},
             "action": {"kind": s.get("expected", {}).get("action") or "reply"},
             "outcome": {"ok": True, "code": "synthetic"},
             "receipts": [],
         }
+        if rec["decision"]["verdict"] not in ("accept", "negotiate", "decline"):
+            continue                        # 无标签情景不进入定向训练/评估
         if group_of(s) in eval_groups:
             ev.write(json.dumps(rec, ensure_ascii=False) + "\n")
             n_ev += 1

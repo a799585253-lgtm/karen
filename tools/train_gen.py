@@ -74,9 +74,11 @@ def check() -> int:
 def train(base: str, steps: int, smoke: bool, offload: str = "",
           seq: int | None = None, lora_r: int = 8, lora_alpha: int = 16,
           lora_dropout: float = 0.0, out_dir: str | None = None,
-          target_modules: list[str] | None = None) -> int:
+          target_modules: list[str] | None = None,
+          data_file: str | None = None) -> int:
     if check() != 0:
         return 3
+    data_file = data_file or DATA
     from datasets import load_dataset
     from trl import SFTTrainer
     try:
@@ -85,7 +87,7 @@ def train(base: str, steps: int, smoke: bool, offload: str = "",
         SFTConfig = None
     from unsloth import FastLanguageModel
 
-    ds = load_dataset("json", data_files=DATA, split="train")
+    ds = load_dataset("json", data_files=data_file, split="train")
     ds = ds.map(lambda r: {"text": f"<|im_start|>system\n{INSTR}<|im_end|>\n"
                                     f"<|im_start|>user\n{row_to_text(r)}<|im_end|>\n"
                                     f"<|im_start|>assistant\n"
@@ -123,7 +125,7 @@ def train(base: str, steps: int, smoke: bool, offload: str = "",
     model2, tok2 = FastLanguageModel.from_pretrained(
         model_name=out_dir, max_seq_length=seq, load_in_4bit=True, dtype=None)
     FastLanguageModel.for_inference(model2)
-    probe = row_to_text(json.loads(open(DATA, encoding="utf-8").readline()))
+    probe = row_to_text(json.loads(open(data_file, encoding="utf-8").readline()))
     msgs = [{"role": "system", "content": INSTR}, {"role": "user", "content": probe}]
     ids = tok2.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt").to("cuda")
     gen = model2.generate(input_ids=ids, max_new_tokens=64, temperature=0.0, do_sample=False)
@@ -144,12 +146,30 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--config", default="", help="training/unsloth_sft.yaml")
-    ap.add_argument("--dry-run", action="store_true", help="只打印生效参数，不加载模型")
+    ap.add_argument("--dry-run", action="store_true", help="只校验配置与数据，不加载模型")
     ap.add_argument("--base", default=None)
     ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--offload", default="", help='显存不足时用 "auto"（层放内存中流式加载）')
     a = ap.parse_args()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from train_config import GEN_DATA, effective, inspect_gen, load, norm_out
+
+    if a.dry_run:
+        if a.config:
+            eff = effective(load(a.config, "gen"), {"base": a.base, "steps": a.steps})
+        else:
+            eff = {"base": a.base or "Qwen/Qwen2.5-7B-Instruct",
+                   "steps": a.steps if a.steps is not None else 10,
+                   "seq": 1024, "lora_r": 8, "lora_alpha": 16, "lora_dropout": 0.0,
+                   "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+                   "data": GEN_DATA, "out": norm_out("training/out/gen-sft", "output.dir")}
+            if not 1 <= eff["steps"] <= 100000:
+                raise SystemExit("steps 超出 1..100000")
+        stats = inspect_gen(eff["data"])
+        print("生效参数：" + json.dumps(eff, ensure_ascii=False))
+        print("数据：" + json.dumps(stats, ensure_ascii=False))
+        return 0
     if a.check:
         return check()
     if not os.path.exists(DATA):
@@ -157,18 +177,14 @@ def main() -> int:
         return 2
     if not a.config:
         return train(a.base or "Qwen/Qwen2.5-7B-Instruct", a.steps or 10, a.smoke, a.offload)
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from train_config import effective, load
     cfg = load(a.config, "gen")
     eff = effective(cfg, {"base": a.base, "steps": a.steps})
-    eff["target_modules"] = (cfg.get("lora") or {}).get("target_modules")
+    inspect_gen(eff["data"])
     print("生效参数：" + json.dumps(eff, ensure_ascii=False))
-    if a.dry_run:
-        return 0
     return train(eff["base"], eff["steps"], a.smoke, a.offload,
                  seq=eff["seq"], lora_r=eff["lora_r"], lora_alpha=eff["lora_alpha"],
                  lora_dropout=eff["lora_dropout"], out_dir=eff["out"],
-                 target_modules=eff["target_modules"])
+                 target_modules=eff["target_modules"], data_file=eff["data"])
 
 
 if __name__ == "__main__":

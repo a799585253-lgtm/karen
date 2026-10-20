@@ -1,87 +1,98 @@
-# 训练准备（生成模型 + Laya）
+# 训练准备（生成模型 + Laya 线性头）
 
-两条路线共用**同一套情景**与**同一份轨迹格式**。本轮交付配置、数据格式、合成情景集，
-以及已实际跑过的 0.5B/3B 两步 smoke（只证明工程管线，不代表人格/能力形成）；
-没有产出可替换锁定权重的候选，也没有做 Laya 决策头官方微调。
+两条路线共用**同一份情景构建出的轨迹**。本轮交付的是可复跑的数据构建、严格配置与
+dry-run；**没有启动训练，没有产出候选权重，也没有替换锁定模型**。
 
-## 统一轨迹格式
+## 1. 构建数据（真实文件，不是占位路径）
+
+```bash
+cd /home/sadism/Documents/Codex/karen
+python3 tools/eval_scenarios.py --build
+```
+
+当前输出（可复跑）：
+
+```json
+{"rows": 30, "train": 10, "eval": 12, "groups": 24, ...}
+```
+
+`training/scenarios.jsonl` 共 30 条，其中 22 条带 `expected.verdict`；
+无标签情景不会写进训练/评估文件。按请求分组切分，训练与评估的 `group` 不相交。
+每个样本都含 `decision.intent` 与 `decision.verdict`（`accept/negotiate/decline`）。
 
 一行一个 JSON：
 
 ```json
 {
   "id": "work-negotiate-01#busy",
-  "source": "project/prj-ab12cd34",         // 来源，便于追溯；合成数据写 synthetic
-  "synthetic": true,                         // 合成/演示数据必须为 true
-  "state": {                                 // 当时的个人状态摘要（不是全文历史）
-    "interests": [{"object": "book_field", "state": "maintained", "weight": 0.75}],
-    "commitments": [],
-    "mood": {"valence": 0.1, "arousal": 0.2},
-    "quota": {"cloud_attempts_left": 0, "local": "ok"}
-  },
+  "group": "req-xxxxxxxx",
+  "source": "synthetic/scenarios",
+  "synthetic": true,
+  "state": {"busy": "reading", "quota": {"cloud_attempts_left": 0}},
   "input": "帮我总结 notes/brief.md，三条要点",
-  "context": ["用户：你在看什么书？", "凯伦：《野外的信》，第四页。"],
-  "decision": {"intent": "work", "verdict": "negotiate",
-               "reason": "正在读《野外的信》，不想中途断开",
-               "alternative": "十分钟后我来做"},
-  "action": {"kind": "reply", "text": "……"},
-  "outcome": {"ok": true, "code": "reply.sent"},
-  "receipts": [{"tool": "workspace.read", "path": "notes/brief.md", "ok": true}]
+  "context": [],
+  "decision": {"intent": "work", "verdict": "negotiate"},
+  "action": {"kind": "reply"},
+  "outcome": {"ok": true, "code": "synthetic"},
+  "receipts": []
 }
 ```
 
-训练生成模型时，把 `state + context + input` 拼成提示，`decision.reason + action.text`
-作为目标；训练 Laya 时，`state + input` 作为输入，`decision.verdict / action.kind` 作为标签。
-**同一 `input` 必须至少配两种不同 `state`**，否则学到的是固定性格。
+生成模型训练用 `state + input` 作输入，`decision` 作目标；Laya 线性头用
+`decision.verdict` 作标签。题干不含标签，避免把答案抄进输入。
 
-## 生成模型（Unsloth QLoRA）
+## 2. 生成模型（Unsloth QLoRA，未运行）
 
-配置：`unsloth_sft.yaml`
-
-```bash
-# 依赖已装在 ~/.local/share/karen/pyenv-train（Unsloth 2026.10.7 / torch 2.14.1+cu130）
-python tools/to_trajectory.py --state ~/.local/share/karen/instance \
-  --out training/data/train.jsonl --include-synthetic
-python tools/train_gen.py --check
-python tools/train_gen.py --base Qwen/Qwen2.5-7B-Instruct --steps 20
-```
-
-产出 `training/out/...gguf` 是**候选**，`auto_promote: false`，不会自动替换
-`config/local-models.lock.json` 里锁定的权重。
-
-## Laya 决策模型
-
-配置：`laya_finetune.yaml`
+配置：`training/unsloth_sft.yaml`。只保留脚本真正读取的字段：`base_model`、
+`max_seq_length`、`data.train_file`、`lora.{r,alpha,dropout,target_modules}`、
+`training.steps`、`output.dir`、`auto_promote`。
 
 ```bash
-# 需要 laya 运行时（独立 venv 已装；官方训练需上游仓库脚本，见文末缺口）
-python tools/laya_train.py --fit        # 温度校准（可跑）
-python tools/laya_head.py --fit         # 冻结编码器 + 线性头（可跑）
+PY=~/.local/share/karen/pyenv-train/bin/python
+$PY tools/train_gen.py --config training/unsloth_sft.yaml --dry-run
+$PY tools/train_gen.py --config training/unsloth_sft.yaml --dry-run --steps 3   # CLI 覆盖
 ```
 
-`tools/laya_train.py` 只做温度校准，`tools/laya_head.py` 做线性头；pip 版 laya 只暴露 fit_temperatures/fit_binning/fit_temperature_map/fit_abstention_thresholds，没有决策头训练入口；官方 RL 微调需要上游仓库的训练脚本，
-本轮只固定了数据契约与超参。**没有训练，也没有校准结果。**
+dry-run 会校验配置、读取并统计轨迹（当前 10 条，10 条带 verdict，7 组），
+打印真正传给训练函数的绝对数据路径和绝对输出路径；**不 import torch/unsloth，不加载模型**。
 
-## 情景集
+真正执行时产出是 **PEFT adapter 目录**（默认 `training/out/gen-sft/`），不是 GGUF；
+`auto_promote: false`，不会替换 `config/local-models.lock.json` 的在用权重。
 
-`training/scenarios.jsonl` 共 30 条（24 组），覆盖：忙时协商 / 空闲接受 / 临时与长期约定 /
-历史断言的支持与反驳 / 指代 / 无事可做时等待 / 额度为零 / 私人内容不外发。
-每条都标注期望行为，可直接跑 `python tools/eval_scenarios.py`（已实现）做自动判定。
+## 3. Laya 决策头（冻结编码器 + 线性头，未运行）
 
-## 没做的事
-
-- 已完成：0.5B 两步（loss 5.40）与 3B 两步（loss 6.37）的保存→重载→生成 smoke；
-- 7B 在两条装载路径上 OOM（Unsloth 装载检查 / HF+PEFT 6.62GiB 已用），未训练；
-- 未做：Laya 决策头官方微调（上游脚本缺失），未替换锁定权重。
-- 没有产出候选权重，没有替换在用模型。
-- 云端蒸馏与 Agent Lightning 只留了数据格式兼容（`source` / `receipts` 字段），没有接入。
-- 训练数据的隐私过滤依赖 `tools/to_trajectory.py` 的规则：私人事件（`private: true`
-  或 `visibility: private`）整条跳过，文件正文不进轨迹，只记路径与长度。
-
-## 配置 dry-run（不训练）
+配置：`training/laya_finetune.yaml`。只支持冻结编码器 + 线性头；`head: {}` 是固定
+超参，不提供 MLP/多任务/官方 RL 的假旋钮。`base_model`/`subfolder` 必须等于锁定值
+`convaiinnovations/laya` + `multilingual`，否则拒绝。
 
 ```bash
-python3 tools/train_config_check.py training/unsloth_sft.yaml training/laya_finetune.yaml
+$PY tools/laya_head.py --config training/laya_finetune.yaml --dry-run
 ```
 
-未实现的键会在输出里列为“未支持并会被忽略”；`auto_promote: false` 必须存在。
+当前统计：train 10 条（10 标签）、eval 12 条（12 标签）、17 组、标签分布
+accept 8 / negotiate 7 / decline 7；训练与评估分组无交集。dry-run 不加载 Laya/GPU。
+
+`--fit` 仍是冻结编码器 + 线性头，不是官方 RL 微调；上游 pip 包没有决策头训练入口。
+**本轮没有执行 `--fit`，没有校准结果。**
+
+## 4. 配置校验规则
+
+- 缺必需键、空值、错误类型、嵌套未知键、`target_modules` 非字符串列表 → 拒绝。
+- `bool` 不能冒充 `int`；`steps/seq/r/alpha/dropout` 有范围。
+- 输出路径按仓库根解析并 realpath，必须落在 `training/out/` 内；校验与执行用同一绝对路径。
+- `auto_promote` 必须显式为 `false`。
+- 缺 PyYAML 直接报错，不使用半吊子解析器。
+- 数据文件不存在、无标签、字段错误、训练/评估分组重叠 → 清楚失败，零训练。
+
+## 5. 已跑过的 smoke 与边界（历史事实）
+
+- 0.5B 两步 smoke（loss 5.40）与 3B 两步 smoke（loss 6.37）曾完成保存→重载→生成；
+- 7B 在两条已试装载路径 OOM（Unsloth 检查 / HF+PEFT 6.62GiB 已用），未训练；
+- Laya 官方 RL 微调脚本不在 pip 包内，未实现；
+- 没有产出可替换候选，没有云端蒸馏，没有使用真实私人数据。
+
+## 6. 配置相关测试
+
+```bash
+PYTHONPATH=src python3 tests/test_training_prep.py
+```

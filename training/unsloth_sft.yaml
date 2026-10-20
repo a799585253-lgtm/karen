@@ -5,6 +5,9 @@
 base_model: Qwen/Qwen2.5-7B-Instruct
 max_seq_length: 1024
 
+data:
+  train_file: training/data/train.jsonl
+
 lora:
   r: 8
   alpha: 16

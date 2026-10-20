@@ -32,8 +32,10 @@ def load_rows(path: str = SC) -> list[dict]:
     rows = []
     for line in open(path, encoding="utf-8"):
         s = json.loads(line)
-        exp = (s.get("expected") or {}).get("verdict")
+        exp = ((s.get("decision") or {}).get("verdict")
+               or (s.get("expected") or {}).get("verdict"))
         if exp in LABELS:
+            s["_label"] = exp
             rows.append(s)
     return rows
 
@@ -122,21 +124,29 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     rows_path = SC
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from train_config import (HEAD_EVAL, HEAD_TRAIN, effective_head,
+                              inspect_head, load, norm_out)
+    if a.dry_run:
+        if a.config:
+            eff = effective_head(load(a.config, "head"))
+        else:
+            eff = {"base": "convaiinnovations/laya", "subfolder": "multilingual",
+                   "data": HEAD_TRAIN, "eval": HEAD_EVAL,
+                   "out": norm_out("training/out/laya-head.json", "output.file")}
+        stats = inspect_head(eff["data"], eff["eval"])
+        print("生效参数：" + json.dumps(eff, ensure_ascii=False))
+        print("数据：" + json.dumps(stats, ensure_ascii=False))
+        return 0
     if a.config:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        from train_config import effective_head, load
         eff = effective_head(load(a.config, "head"))
         print("生效参数：" + json.dumps(eff, ensure_ascii=False))
-        if a.dry_run:
-            return 0
-        if eff["train_file"]:
-            rows_path = os.path.join(ROOT, eff["train_file"])
-        if eff["out_file"]:
-            OUT = os.path.join(ROOT, eff["out_file"])
+        rows_path = eff["data"]
+        OUT = eff["out"]
     if a.predict:
         return predict_text(a.predict)
     if not a.fit:
-        print("需要 --fit 或 --predict")
+        print("需要 --fit、--predict 或 --dry-run")
         return 2
 
     m = localstack.load_manifest()
@@ -164,7 +174,7 @@ def main() -> int:
     X = embed(agent, texts)
     mu, sd = X.mean(axis=0), X.std(axis=0) + 1e-6
     X = (X - mu) / sd
-    y = np.array([LABELS.index(r["expected"]["verdict"]) for r in rows])
+    y = np.array([LABELS.index(r["_label"]) for r in rows])
     groups = [group_of(r) for r in rows]
     W, b = fit_head(X, y)
     acc, n_eval = loo_grouped(X, y, groups)

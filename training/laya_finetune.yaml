@@ -4,7 +4,8 @@ base_model: convaiinnovations/laya
 subfolder: multilingual
 
 data:
-  train_file: training/data/laya_train.jsonl
+  train_file: training/data/train.jsonl
+  eval_file: training/data/eval.jsonl
 
 head: {}
 
