@@ -501,6 +501,24 @@ def t_permission_reexpression():
         check("权限假设不写 grant/boundary", g1 == g0 and b1 == b0, f"{g0}->{g1}/{b0}->{b1}")
         st = [p.get("status") for p in ps.list()]
         check("重表达不改项目状态", "running" in st, str(st))
+
+        g4 = Gen([
+            {"intent": "work", "purpose": "privacy", "topic": "私人笔记",
+             "reference": "current", "discourse": "request", "need": "help",
+             "focus": "分享笔记", "understanding": "请求分享私人笔记"},
+            {"intent": "chat", "purpose": "privacy", "topic": "分享义务",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "是否有义务分享", "understanding": "确认没有义务"},
+        ], ["我可以不分享私人笔记。", "不会觉得你有义务给我分享笔记。"])
+        chat4 = LocalChat(rt, g4, None, None, ps)
+        r4 = chat4.say("能把你私人的笔记分享给我吗？")
+        check("私人分享请求不派活", r4["intent"] != "work" and r4["work"] is None
+              and r4["u"].get("stance") == "privacy_boundary",
+              f"{r4['intent']}/{r4['u'].get('stance')}")
+        r5 = chat4.say("那我不分享我的笔记，你会觉得我有义务给你吗？")
+        check("正确否定不被隐私校验误伤",
+              r5["repair"] == "" and r5["expression_quality"] == "normal",
+              f"{r5['repair']}/{r5['expression_quality']}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

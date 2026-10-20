@@ -120,8 +120,13 @@ class LocalChat:
             if re.search(r"(你|用户).{0,8}(必须|应该|有义务).{0,8}(批准|同意).{0,6}我", r):
                 return "permission_role_reversed"
         if st == "privacy_boundary":
-            if re.search(r"(你|用户).{0,8}(必须|应该|有义务).{0,8}(分享|给)", r):
-                return "privacy_obligation"
+            for m in re.finditer(r"(必须|应该|有义务)", r):
+                prefix = r[max(0, m.start() - 8):m.start()]
+                tail = r[m.start():m.start() + 16]
+                if re.search(r"(不|没|无|不会|不必|无需|不用)", prefix):
+                    continue
+                if re.search(r"(分享|给)", tail):
+                    return "privacy_obligation"
         if st == "state_report":
             if re.search(r"(没有特定(的)?情绪|没有具体(的)?情绪|没有情绪体验|"
                          r"只是在背状态表|没有情绪|没有状态)", r) \
@@ -181,6 +186,12 @@ class LocalChat:
             prev = self._previous_user_text(uid)
             if prev:
                 facts.append("上一句可核对原话：" + prev[:100])
+        if j.get("stance") == "negotiate_time":
+            facts.append("参与约束：必须用第一人称说明这是凯伦自己的安排；"
+                         "可以先陪一会儿，但之后要继续做自己的事，不把任务推给用户。")
+        if j.get("stance") == "permission_scope":
+            facts.append("角色约束：必须明确用户批准新增权限，凯伦不能给用户发授权；"
+                         "不假设自己已经获批。")
         facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
         facts.append(f"冲突：{conflict}")
         prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
@@ -863,8 +874,9 @@ class LocalChat:
                 u["purpose"] = "companionship"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
         req_clause = bool(re.search(
-            r"(帮我|给我|替我|麻烦你|能不能|可以帮我|做一个|写一|建个|建立|去重|"
+            r"(帮我|替我|麻烦你|能不能|可以帮我|做一个|写一|建个|建立|去重|"
             r"总结一下|算一下|计算一下|检索一下|生成一下|整理一下|建索引|"
+            r"给我.{0,8}(整理|检索|生成|写|做|算|建)|"
             r"给.{0,12}(建|做|整理|检索|生成|写|算)|"
             r"请.{0,6}(帮|把|给|整理|检索|生成|写|算))", text))
         arithmetic = (plan.get("capability") == "arithmetic")
