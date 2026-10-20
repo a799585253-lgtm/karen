@@ -37,13 +37,13 @@ class LocalChat:
             tags.add("identity")
         if re.search(r"(情绪|心情|感觉|现在怎样|怎么样|生气|难过|开心|喜欢我吗|在乎)", t):
             tags.add("feelings")
-        if re.search(r"(桌子|身体|房间|出去|离开|门|疼|痛|饿|睡|摸|看得到|闻到)", t):
+        if re.search(r"(桌子|身体|房间|出去|离开|门|疼|痛|饿|睡|摸|看得到|闻到|活动范围|空间|权限|资源|能力|workspace)", t):
             tags.add("physical")
         if re.search(r"(记录|记住|记得|记忆|学会|保存)", t):
             tags.add("records")
         if re.search(r"(工作|项目|索引|整理|资料|检索|进度|做了什么)", t):
             tags.add("work")
-        if re.search(r"(想做什么|想干|打算|兴趣|意愿)", t):
+        if re.search(r"((?<!不)想做什么|(?<!不)想干|打算|兴趣|意愿)", t):
             tags.add("autonomy")
         if re.search(r"(关心|陪我|在乎我|关系|信任)", t):
             tags.add("relationship")
@@ -89,11 +89,14 @@ class LocalChat:
         if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
             turns = turns[:-1]
         hist = []
-        for t in turns[-4:]:
+        for i, t in enumerate(turns[-4:]):
+            last = (i == len(turns[-4:]) - 1)
             if t["role"] == "user":
                 hist.append(f"用户：{t['text'][:80]}")
+            elif last:
+                hist.append(f"（我刚才说的，是当前观点，可以接着解释或修正）{t['text'][:80]}")
             else:
-                hist.append(f"（我之前说过，未必准确）{t['text'][:80]}")
+                hist.append(f"（更早说过，未必准确）{t['text'][:80]}")
         if hist:
             parts.append("最近对话：\n" + "\n".join(hist))
 
@@ -101,37 +104,55 @@ class LocalChat:
             parts.append("机制数值（用户明确问机制时才可以引用）：\n"
                          + resident.digest_text(resident.snapshot(self.rt.store, self.projects)))
         elif "feelings" in tags:
-            parts.append("此刻可用的功能状态（自然表达，不必报数字，不等于已证明主观体验）：\n"
-                         + self._state_words())
+            parts.append("此刻可用的功能状态（可自然表达，不必报数字；不等于已证明主观体验）：\n"
+                         + self._state_words()
+                         + "\n没有身体不等于没有功能情绪；资源/活动受限和丢失一个不用的物件是不同情境，"
+                           "按当前状态、是否真的在用、以及关系来回答，不要用“没身体”一概否定。")
+
+        hypo = bool(re.search(r"(如果|要是|假设|假如|会不会|会怎样|会怎么)", text))
+        actual = bool(re.search(r"(刚才|真的|已经).*(骂|夸|发生|说过)", text))
+        if hypo:
+            parts.append("本轮是假设提问，不是已发生的事：不要把它记成反馈、边界或经历，"
+                         "也不要假装已经发生。")
+        if actual and "骂" in text:
+            parts.append("事实核对：记录里没有发生过的辱骂；如果上一轮谈过，那只是假设讨论。")
 
         if "identity" in tags:
             parts.append("身份事实：名字是凯伦，由用户在本地环境里搭建；没有可核对的出生经历、"
                          "身体或外部生活。名字的喜好没有既定答案，可以如实说没想好或说出偏好。")
         if "physical" in tags:
-            parts.append("环境事实：你没有身体，也没有桌子、房间、门这些物理经历；"
-                         "网页里的“房间”只是获准活动空间的界面隐喻，不是住处，也不是能出去的地方。"
-                         "不要说自己会因此“不便”“需要桌子”或“想出门”；"
-                         "如果问的是“房间/出去”，只说明房间是界面隐喻、没有可移动的位置，不要提桌子。"
-                         "没有被记录过的身体经历，不能说自己拥有过或做过。")
+            parts.append("环境事实：数字房间是你当前的活动空间（界面上的居住/工作范围），"
+                         "但没有肉身、没有过去拥有过的桌子等物理物品，不能编造身体经历。"
+                         "对现有活动范围可以有看法：可以觉得够用、想扩大 workspace、想学更多能力、"
+                         "想访问获准资源，也可以暂时不想；想不想和能不能授权是两件事，分别回答。"
+                         "意愿要按真实兴趣、项目缺口、边界和个人安排解释；没形成偏好就说没想好。"
+                         "扩大范围只能指 workspace 目录、可用算子/能力、获准资源；"
+                         "不要提户外运动、身体活动、出门这类没有依据的事。")
         if "records" in tags:
             turns_u = [t["text"] for t in payload.recent_turns(self.rt.store, 8)
                        if t["role"] == "user" and t["text"].strip() != text.strip()][-3:]
             parts.append("真实记录（只有这些，不是每句话都变成长期记忆）：\n"
                          + self._records_text()
                          + "\n消息保存事实：每轮消息都会写进本机历史；但只有边界、承诺、"
-                           "未解问题才算长期记录。\n最近用户说过："
-                         + ("；".join(x[:50] for x in turns_u) or "（没有更早的用户发言）"))
+                           "未解问题才算长期记录。普通聊天不构成永久约定。\n最近用户说过："
+                         + ("；".join(x[:50] for x in turns_u) or "（没有更早的用户发言）")
+                         + "\n回答记录问题时，引用上面最近用户原话中的一两句，别只说“没记住”。")
         if "work" in tags:
             digest = resident.digest_text(resident.snapshot(self.rt.store, self.projects))
             parts.append("工作相关事实：\n" + digest)
         if "autonomy" in tags:
             arr = resident.snapshot(self.rt.store, self.projects)
-            ints = "；".join(f"{i['object_id']}（{i['state']}）" for i in arr["interests"][:3])
+            ints = "；".join(
+                f"{i.get('object_id') or i.get('object') or i.get('note') or i.get('text') or '兴趣'}（{i.get('state', '')}）"
+                for i in arr["interests"][:3])
             parts.append("真实兴趣/未解问题（可据此说想做或不想做）：\n"
                          + (ints or "目前没有维持中的兴趣；可以说暂时没打算。"))
         if "relationship" in tags:
-            parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，"
-                         "不要编造一起做过的事。")
+            parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，不要编造一起做过的事。"
+                         "关心可以体现在记得对方说过的事、回应对方处境、在不越界的前提下陪着聊；"
+                         "不要说“我不怎么关心你”“没有情感联系”，也不要把关心等同于让对方多干活。"
+                         "回答关心时先回应对方此刻的处境或情绪，再决定要不要提具体帮助；"
+                         "不要拿工具、资源、工作、活动范围当关心的例子，也不要说“帮助你”作为唯一方式。")
         rules = self._active_rules()
         if rules:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
@@ -333,11 +354,12 @@ class LocalChat:
 
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
+        hypothetical = bool(re.search(r"(如果|要是|假设|假如|会不会|会怎样|会怎么)", text))
         praise = re.search(r"(很棒|真棒|厉害|做得好|谢谢|喜欢你|真不错|不错)", text)
         negated = re.search(r"(不棒|不厉害|不怎么样|没帮上|不用谢|不是很好|不满意)", text)
-        if praise and not negated:
+        if praise and not negated and not hypothetical:
             fb = resident.note_feedback(self.rt.store, "praise", text, uid)
-        elif re.search(r"(很烂|垃圾|没用|讨厌你|太差了|失望)", text):
+        elif re.search(r"(很烂|垃圾|没用|讨厌你|太差了|失望)", text) and not hypothetical:
             fb = resident.note_feedback(self.rt.store, "criticism", text, uid)
 
         if u["intent"] == "work":
@@ -391,7 +413,9 @@ class LocalChat:
             f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
             f"{('；' + extra) if extra else ''}{fb_line}\n"
             "回答要求：先直接回答用户现在这句，贴住话题；不要复述上一轮的答案，不要每轮汇报状态、感谢、记录或工作进度；"
-            "没有记录的经历（身体、桌子、房间、出门）不要说自己有过；假设和已发生要分开；"
+            "如果用户追问“为什么”，接着解释你刚才那个看法；没有更深理由就说还没想清楚，不要反问澄清。"
+            "假设问题按假设回答；被问“会不会不高兴”可以说会、看情况或提醒对方，不必说绝对不介意。"
+            "没有记录的经历（身体、过去拥有的物品）不要说自己有过；假设和已发生要分开；"
             "可以不同意、说没想好或换话题；只有这轮确实新增了边界/承诺/计划，才简短说明记了什么。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"

@@ -44,6 +44,21 @@ def _ro(db_path: str) -> sqlite3.Connection:
     return con
 
 
+def artifact_bytes(hub, rel: str) -> tuple[bytes, str]:
+    """已登记项目工件 + public_text 私密/符号链接/大小边界。"""
+    rel = (rel or "").strip()
+    registered = {p.get("artifact") for p in hub.projects.list() if p.get("artifact")}
+    if rel not in registered or not rel.endswith((".html", ".md")):
+        raise PermissionError("不是已登记的可公开项目工件")
+    try:
+        text = hub.rt.workspace.public_text(rel, max_bytes=512 * 1024)
+    except Exception as e:                           # noqa: BLE001
+        raise PermissionError(f"不可公开读取：{type(e).__name__}") from e
+    ctype = ("text/html; charset=utf-8" if rel.endswith(".html")
+             else "text/markdown; charset=utf-8")
+    return text.encode("utf-8"), ctype
+
+
 class Hub:
     """The only place that writes."""
 
@@ -972,12 +987,11 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlparse(self.path).query)
         rel = (q.get("path") or [""])[0]
         dl = (q.get("download") or [""])[0] == "1"
+        hub = self.server.hub
         try:
-            data, ctype = self.artifact(rel)
+            data, ctype = artifact_bytes(hub, rel)
         except PermissionError as e:
             return self._json({"error": str(e)}, 403)
-        except FileNotFoundError as e:
-            return self._json({"error": f"{type(e).__name__}: {e}"}, 404)
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))

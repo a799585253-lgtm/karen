@@ -273,7 +273,7 @@ def t_simple_chat_executes():
 def t_artifact_isolation():
     import types
     from karen import project as pm, wiki as wm
-    from karen.web import Handler
+    from karen.web import artifact_bytes
     d, rt = fresh()
     try:
         ps = pm.Projects(rt, wm.Wiki(os.path.join(d, "wiki")))
@@ -285,12 +285,11 @@ def t_artifact_isolation():
         ps.create("公开", "t", [], origin="self", artifact="notes/search-ok.html")
         ps.create("私密", "t", [], origin="self", artifact="notes/private/search-secret.html")
         ps.create("链接", "t", [], origin="self", artifact="notes/search-link.html")
-        h = object.__new__(Handler)
-        h.server = types.SimpleNamespace(hub=types.SimpleNamespace(projects=ps, rt=rt))
+        fake_hub = types.SimpleNamespace(projects=ps, rt=rt)
 
         def get(rel):
             try:
-                data, _ = Handler.artifact(h, rel)
+                data, _ = artifact_bytes(fake_hub, rel)
                 return data.decode()
             except PermissionError:
                 return "DENIED"
@@ -394,12 +393,39 @@ def t_context_minimal():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_hypo_and_desire():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        g = FakeGen()
+        chat = LocalChat(rt, g, None, None)
+        n0 = rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM affect").fetchone()["c"]
+        chat.say("我骂你会生气吗")
+        n1 = rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM affect").fetchone()["c"]
+        check("R39 假设辱骂不写反馈", n1 == n0, f"{n0}->{n1}")
+        chat.say("现在这个活动范围够用吗")
+        p = g.inputs[-1]
+        check("R40 空间问题允许有自己的意愿", "可以觉得够用" in p and "想扩大" in p,
+              "ok")
+        chat.say("你叫什么名字？对这个名字满意吗")
+        chat.say("为什么这样觉得")
+        p2 = g.inputs[-1]
+        check("R41 追问时上一观点作为当前观点", "当前观点" in p2, "ok")
+        chat.say("你一直记录每句话吗")
+        p3 = g.inputs[-1]
+        check("R42 普通聊天不构成永久约定", "普通聊天不构成永久约定" in p3, "ok")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
-    t_affect_changes_choice(); t_context_minimal()
+    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
