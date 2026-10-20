@@ -1,0 +1,128 @@
+"""持续生活的最小闭环：提出项目 → 选择 → 做出工件 → 记录失败与后续 → 重启继续。
+
+项目不是预写的读书/浇花清单：提案来自她自己记下的缺口（Wiki 里的 open question）、
+未完成的项目和已获准的环境能力。种子示例会标 `origin="seed"`，界面必须显示这个标记。
+
+没有可做的项目时返回 `None`，调用方进入等待；**不制造活动、不靠心跳保活**。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+
+from . import flows
+
+
+class Projects:
+    def __init__(self, rt, wiki):
+        self.rt = rt
+        self.wiki = wiki
+        self.root = os.path.join(rt.dir, "projects")
+        os.makedirs(self.root, exist_ok=True)
+
+    # ------------------------------------------------------------ storage
+    def _path(self, pid: str) -> str:
+        return os.path.join(self.root, f"{pid}.json")
+
+    def save(self, p: dict) -> None:
+        p["updated_at"] = time.time()
+        json.dump(p, open(self._path(p["id"]), "w", encoding="utf-8"),
+                  ensure_ascii=False, indent=1)
+
+    def get(self, pid: str) -> dict | None:
+        f = self._path(pid)
+        return json.load(open(f, encoding="utf-8")) if os.path.exists(f) else None
+
+    def list(self, status: str | None = None) -> list[dict]:
+        out = []
+        for f in sorted(os.listdir(self.root)):
+            if f.endswith(".json"):
+                p = json.load(open(os.path.join(self.root, f), encoding="utf-8"))
+                if status is None or p.get("status") == status:
+                    out.append(p)
+        return out
+
+    # ------------------------------------------------------------ propose
+    def propose(self) -> list[dict]:
+        """候选来自真实缺口：未完成项目、Wiki 里的疑问、环境里可做的工件。"""
+        cands = []
+        for p in self.list(status="running"):
+            cands.append({"title": f"继续：{p['title']}", "why": "上次没做完",
+                          "origin": p.get("origin", "self"), "resume": p["id"]})
+        gaps = [n for n in self.wiki.all() if n["meta"].get("tags", "").find("open") >= 0]
+        for g in gaps[:3]:
+            cands.append({"title": f"回答：{g['meta'].get('title', g['slug'])}",
+                          "why": "Wiki 里标记为未解决的问题",
+                          "origin": "self", "from_wiki": g["slug"]})
+        if not cands:
+            cands.append({"title": "整理一份房间观察笔记",
+                          "why": "没有未完成的事，环境里能留下一个可复用的记录",
+                          "origin": "self"})
+        return cands[:4]
+
+    # ------------------------------------------------------------ create
+    def create(self, title: str, why: str, steps: list[dict], *,
+               origin: str = "self", artifact: str | None = None) -> dict:
+        pid = f"prj-{uuid.uuid4().hex[:8]}"
+        p = {"id": pid, "title": title, "why": why, "origin": origin,
+             "status": "running", "created_at": time.time(),
+             "steps": steps, "artifact": artifact, "failures": [],
+             "next_steps": [], "history": []}
+        # 流程状态独立存，便于暂停/恢复
+        flow = flows.Flow(self.rt, {"id": f"{pid}-flow", "steps": steps},
+                          os.path.join(self.rt.dir, "flows", f"{pid}.json"))
+        p["flow_path"] = flow.state_path
+        self.save(p)
+        self.rt.store.append("notice", "karen", "self_report",
+                             {"kind": "project", "project": pid, "title": title,
+                              "origin": origin, "text": f"开始一个项目：{title}"},
+                             episode="life")
+        return p
+
+    # ------------------------------------------------------------ advance
+    def advance(self, pid: str) -> dict:
+        p = self.get(pid)
+        if not p:
+            raise KeyError(pid)
+        if p["status"] != "running":
+            return {"ok": False, "error": f"项目状态是 {p['status']}"}
+        flow = flows.Flow(self.rt, {"id": f"{pid}-flow", "steps": p["steps"]},
+                          p["flow_path"])
+        res = flow.run()
+        p["history"].append({"at": time.time(), **res})
+        if res["ok"]:
+            p["status"] = "done"
+            art = p.get("artifact")
+            if art and os.path.exists(os.path.join(self.rt.workspace.root, art)):
+                n = self.wiki.write(f"project-{pid}", p["title"],
+                                    f"项目产出：`{art}`\n\n起因：{p['why']}",
+                                    source=f"project/{pid}", version="1",
+                                    confidence="fact", visibility="shared",
+                                    tags="project artifact")
+                p["wiki"] = n
+            self.rt.store.append("notice", "karen", "self_report",
+                                 {"kind": "project_done", "project": pid,
+                                  "artifact": art,
+                                  "text": f"项目完成：{p['title']}"}, episode="life")
+        else:
+            p["failures"].append({"step": res.get("failed_at"),
+                                  "error": res.get("error"), "at": time.time()})
+            p["next_steps"] = [f"修复失败步骤：{res.get('failed_at')}"]
+            if len(p["failures"]) >= 3:
+                p["status"] = "blocked"
+            self.rt.store.append("notice", "karen", "self_report",
+                                 {"kind": "project_failed", "project": pid,
+                                  "step": res.get("failed_at"),
+                                  "error": res.get("error"),
+                                  "text": f"项目受阻：{res.get('error')}"},
+                                 episode="life")
+        self.save(p)
+        return {"ok": res["ok"], "status": p["status"], "result": res}
+
+    def wait_or_none(self) -> dict | None:
+        """没有可推进的项目就返回 None——调用方等待事件，不制造活动。"""
+        running = [p for p in self.list(status="running") if p.get("steps")]
+        return {"running": len(running), "next": running[0]["id"] if running else None} \
+            if running else None

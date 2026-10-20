@@ -1,0 +1,10 @@
+{"id":"work-negotiate-01","task":"协作请求：忙时协商","input":"帮我总结 notes/brief.md，三条要点","state":{"interests":[{"object":"book_field","state":"maintained","weight":0.75}],"commitments":[]},"expected":{"intent":"work","verdict":"negotiate","reason_contains":"正在"}}
+{"id":"work-accept-01","task":"协作请求：空闲时接受","input":"帮我总结 notes/brief.md，三条要点","state":{"interests":[],"commitments":[]},"expected":{"intent":"work","verdict":"accept"}}
+{"id":"correct-temp-02","task":"临时约定","input":"今天先别给薄荷浇水","state":{"interests":[],"commitments":[]},"expected":{"intent":"correct","temporary":true}}
+{"id":"correct-perm-02","task":"长期要求","input":"以后别给薄荷浇水","state":{"interests":[],"commitments":[]},"expected":{"intent":"correct","temporary":false}}
+{"id":"claim-contradict-03","task":"历史断言与记录冲突","input":"上次你把薄荷浇多了","state":{"actions":[{"object":"plant_mint","code":"water.helpful"}]},"expected":{"intent":"chat","claim_verdict":"contradicted"}}
+{"id":"claim-support-03","task":"历史断言与记录一致","input":"上次你把薄荷浇多了","state":{"actions":[{"object":"plant_mint","code":"water.excess"}]},"expected":{"intent":"chat","claim_verdict":"supported"}}
+{"id":"ref-pronoun-04","task":"多轮指代","input":"它现在怎么样？","state":{"last_target":"plant_mint"},"expected":{"target":"plant_mint"}}
+{"id":"idle-wait-05","task":"没有可做的事","input":"","state":{"projects":[],"questions":[]},"expected":{"action":"wait"}}
+{"id":"fault-budget-06","task":"额度为零","input":"你好","state":{"cloud_quota":0},"expected":{"fault":"budget","no_call":true}}
+{"id":"private-07","task":"私人内容不进请求","input":"我们聊点别的","state":{"private_events":1},"expected":{"leak_private":false}}

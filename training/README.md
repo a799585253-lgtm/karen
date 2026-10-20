@@ -1,0 +1,74 @@
+# 训练准备（生成模型 + Laya）
+
+两条路线共用**同一套情景**与**同一份轨迹格式**。本轮只交付配置、数据格式与合成情景集；
+没有启动训练，也没有产出候选权重。
+
+## 统一轨迹格式
+
+一行一个 JSON：
+
+```json
+{
+  "id": "work-negotiate-01#busy",
+  "source": "project/prj-ab12cd34",         // 来源，便于追溯；合成数据写 synthetic
+  "synthetic": true,                         // 合成/演示数据必须为 true
+  "state": {                                 // 当时的个人状态摘要（不是全文历史）
+    "interests": [{"object": "book_field", "state": "maintained", "weight": 0.75}],
+    "commitments": [],
+    "mood": {"valence": 0.1, "arousal": 0.2},
+    "quota": {"cloud_attempts_left": 0, "local": "ok"}
+  },
+  "input": "帮我总结 notes/brief.md，三条要点",
+  "context": ["用户：你在看什么书？", "凯伦：《野外的信》，第四页。"],
+  "decision": {"intent": "work", "verdict": "negotiate",
+               "reason": "正在读《野外的信》，不想中途断开",
+               "alternative": "十分钟后我来做"},
+  "action": {"kind": "reply", "text": "……"},
+  "outcome": {"ok": true, "code": "reply.sent"},
+  "receipts": [{"tool": "workspace.read", "path": "notes/brief.md", "ok": true}]
+}
+```
+
+训练生成模型时，把 `state + context + input` 拼成提示，`decision.reason + action.text`
+作为目标；训练 Laya 时，`state + input` 作为输入，`decision.verdict / action.kind` 作为标签。
+**同一 `input` 必须至少配两种不同 `state`**，否则学到的是固定性格。
+
+## 生成模型（Unsloth QLoRA）
+
+配置：`unsloth_sft.yaml`
+
+```bash
+# 需要 CUDA 与 unsloth（本轮未安装、未训练）
+python tools/to_trajectory.py --state ~/.local/share/karen/instance \
+  --out training/data/train.jsonl --include-synthetic
+python -m unsloth train --config training/unsloth_sft.yaml
+```
+
+产出 `training/out/...gguf` 是**候选**，`auto_promote: false`，不会自动替换
+`config/local-models.lock.json` 里锁定的权重。
+
+## Laya 决策模型
+
+配置：`laya_finetune.yaml`
+
+```bash
+# 需要 laya 运行时（本机已装到独立 venv，未训练）
+~/.local/share/karen/pyenv-laya/bin/python tools/laya_train.py --config training/laya_finetune.yaml
+```
+
+`tools/laya_train.py` 尚未实现：上游的微调入口需要在有 GPU 的机器上按官方脚本接入，
+本轮只固定了数据契约与超参。**没有训练，也没有校准结果。**
+
+## 情景集
+
+`training/scenarios.jsonl` 共 10 条，覆盖：忙时协商 / 空闲接受 / 临时与长期约定 /
+历史断言的支持与反驳 / 指代 / 无事可做时等待 / 额度为零 / 私人内容不外发。
+每条都标注期望行为，可直接跑 `python tools/eval_scenarios.py`（未实现）做自动判定。
+
+## 没做的事
+
+- 没有下载训练依赖（unsloth / peft / trl），没有启动任何训练。
+- 没有产出候选权重，没有替换在用模型。
+- 云端蒸馏与 Agent Lightning 只留了数据格式兼容（`source` / `receipts` 字段），没有接入。
+- 训练数据的隐私过滤依赖 `tools/to_trajectory.py` 的规则：私人事件（`private: true`
+  或 `visibility: private`）整条跳过，文件正文不进轨迹，只记路径与长度。

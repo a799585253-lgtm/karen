@@ -40,3 +40,9 @@ docs/evidence/*报告*.md
 .idea/
 .vscode/
 *.swp
+
+# 本地模型与训练产物（体积大、机器相关）
+models/
+vendor/
+training/out/
+training/data/

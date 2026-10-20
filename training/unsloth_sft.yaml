@@ -1,0 +1,66 @@
+# 生成模型：Qwen2.5-7B-Instruct 的定向 SFT / QLoRA（Unsloth）
+#
+# 用途：让本地 7B 更贴合"凯伦的生活"这一窄域（理解自己的状态、提出候选、
+# 说明理由、承认不确定），不是训练通用助手。
+# 运行前提：一台有 CUDA 的机器 + Unsloth（本文件只是配置，不含依赖安装）。
+# 产出权重不会自动替换在用版本；由人审查后再改清单。
+
+base_model: Qwen/Qwen2.5-7B-Instruct
+load_in_4bit: true
+bnb_4bit_compute_dtype: bfloat16
+bnb_4bit_quant_type: nf4
+bnb_4bit_use_double_quant: true
+
+max_seq_length: 2048
+dtype: bfloat16
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  bias: none
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+training:
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  warmup_steps: 10
+  num_train_epochs: 2
+  learning_rate: 2.0e-4
+  lr_scheduler_type: cosine
+  optim: adamw_8bit
+  weight_decay: 0.01
+  logging_steps: 5
+  save_steps: 100
+  seed: 20261020
+  packing: false
+
+data:
+  # 统一轨迹格式：training/README.md 里的 schema
+  train_file: training/data/train.jsonl
+  eval_file: training/data/eval.jsonl
+  # 同一情景的不同个人状态必须同时出现，避免把一种好恶学成全体性格
+  require_state_variants: true
+
+export:
+  format: gguf
+  quantization: q4_k_m
+  out_dir: training/out/qwen2.5-7b-karen-q4_k_m
+  # 候选产物：不自动替换 models/ 下的在用权重
+  auto_promote: false
+
+eval:
+  # 只做能自动判定的部分；主观质量由人看
+  suite: training/scenarios.jsonl
+  metrics:
+    - intent_accuracy
+    - verdict_consistency
+    - refusal_honesty        # 不确定时是否说"不确定"
+    - payload_leak_check     # 是否复述了不该出现的内容
