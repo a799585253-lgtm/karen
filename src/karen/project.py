@@ -64,12 +64,14 @@ class Projects:
     def create(self, title: str, why: str, steps: list[dict], *,
                origin: str = "self", artifact: str | None = None,
                accept_markers: list[str] | None = None,
-               sources: list[dict] | None = None) -> dict:
+               sources: list[dict] | None = None,
+               plan: dict | None = None, sources_fp: str | None = None) -> dict:
         pid = f"prj-{uuid.uuid4().hex[:8]}"
         p = {"id": pid, "title": title, "why": why, "origin": origin,
              "status": "running", "stage": "idea", "created_at": time.time(),
              "steps": steps, "artifact": artifact, "failures": [],
              "sources": sources or [], "result": None,
+             "plan": plan or {}, "version": 1, "sources_fp": sources_fp,
              "accept_markers": accept_markers or ["依据", "结论", "下一步"],
              "next_steps": [], "history": []}
         # 流程状态独立存，便于暂停/恢复
@@ -84,6 +86,35 @@ class Projects:
         return p
 
     # ------------------------------------------------------------ advance
+    def revise(self, pid: str, steps: list[dict], *, reason: str,
+               sources_fp: str, sources: list[dict] | None = None) -> dict:
+        """材料/反馈变化后在同一个项目上开新版本；不换 uuid，不复用旧流程状态。"""
+        p = self.get(pid)
+        if not p:
+            raise KeyError(pid)
+        ver = int(p.get("version") or 1) + 1
+        old_artifact = p.get("artifact")
+        p["version"] = ver
+        p["status"] = "running"
+        p["stage"] = "prototype"
+        p["steps"] = steps
+        p["failures"] = p.get("failures") or []
+        p["result"] = None
+        p["next_steps"] = []
+        p["sources_fp"] = sources_fp
+        if sources:
+            p["sources"] = sources
+        p.setdefault("history", []).append(
+            {"at": time.time(), "event": "revise", "version": ver,
+             "reason": reason, "previous_artifact": old_artifact})
+        p["flow_path"] = f"flows/{pid}-v{ver}.json"
+        p["artifact"] = steps[-1]["args"].get("out")
+        self.save(p)
+        self.rt.store.append("notice", f"project:{pid}", "self_report",
+                             {"kind": "project_revised", "title": p["title"],
+                              "version": ver, "reason": reason})
+        return p
+
     def advance(self, pid: str, max_steps: int | None = None) -> dict:
         p = self.get(pid)
         if not p:

@@ -203,18 +203,21 @@ class Hub:
     # ------------------------------------------------------------ local mode
     def _fingerprint(self) -> str:
         import hashlib
-        scan = self.rt.workspace.public_walk(".", max_files=100, max_bytes=2 * 1024 * 1024)
-        items = sorted((f["path"], f["bytes"]) for f in scan["files"]
-                       if not (f["path"].startswith("notes/index-")
-                               or f["path"].startswith("notes/dedupe-")))
-        fb = self.rt.store.conn.execute(
-            "SELECT COUNT(*) c FROM events WHERE json_extract(payload,'$.kind')='feedback'"
-        ).fetchone()["c"]
-        raw = json.dumps({"files": items, "feedback": fb}, ensure_ascii=False)
+        scan = self.rt.workspace.public_walk(".", want_text=True, max_files=60,
+                                             max_bytes=128 * 1024)
+        items = []
+        for f in scan["files"]:
+            p = f["path"]
+            if p.startswith(("notes/index-", "notes/dedupe-", "notes/search-")):
+                continue
+            txt = (f.get("text") or "")[:65536]      # 每份取前 64KiB；截断在记录里标明
+            items.append([p, f["bytes"], hashlib.sha256(txt.encode()).hexdigest()[:16]])
+        raw = json.dumps({"files": sorted(items), "truncated": scan.get("truncated", False)},
+                         ensure_ascii=False)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
     def _discover(self) -> dict:
-        """材料/反馈一变才重新提案；同一版本不重复立项，也不发心跳式调用。"""
+        """材料内容一变才重新提案；同版本不重复，反馈本身不重建索引。"""
         import json as _json
         path = os.path.join(self.state_dir, "discovery.json")
         try:
@@ -228,13 +231,24 @@ class Hub:
             return {"skipped": "running", "fingerprint": fp}
 
         cands = self.projects.propose()
-        scan = self.rt.workspace.public_walk(".", max_files=8, max_bytes=512 * 1024)
+        cands = [c for c in cands if not c.get("resume")][:1]
+        done_titles = [p.get("title") or "" for p in self.projects.list(status="done")]
+        if any("索引" in t for t in done_titles):
+            cands = []          # 索引已做过，不因同一次材料变化重复立项
+        for c in cands:
+            c["plan"] = {"capability": "index", "args": {"root": "."},
+                         "reason": "Wiki 未解决：先做可查索引"}
+            c["title"] = "整理公开资料索引"
+        scan = self.rt.workspace.public_walk(".", max_files=50, max_bytes=256 * 1024)
         material = [f for f in scan["files"]
                     if not (f["path"].startswith("notes/index-")
-                            or f["path"].startswith("notes/dedupe-"))]
+                            or f["path"].startswith("notes/dedupe-")
+                            or f["path"].startswith("notes/search-"))]
         if material:
-            cands.append({"title": "用新资料更新索引", "why": "公开资料发生变化",
-                          "origin": "self"})
+            cands.append({"title": "做一份离线可搜索的资料页", "why": "公开资料发生变化",
+                          "origin": "self",
+                          "plan": {"capability": "search_page", "args": {"root": "."},
+                                   "reason": "把现有公开资料做成可检索小样"}})
         if not cands:
             _json.dump({"fingerprint": fp}, open(path, "w", encoding="utf-8"))
             return {"proposed": 0, "fingerprint": fp}
@@ -243,8 +257,29 @@ class Hub:
             _json.dump({"fingerprint": fp, "waited": pick["reason"]},
                        open(path, "w", encoding="utf-8"))
             return {"waited": pick["reason"], "fingerprint": fp, "scores": pick["scores"]}
-        res = self._advance_project({"action": "propose", "title": pick["chosen"]["title"],
-                                     "origin": pick["chosen"].get("origin", "self")})
+        cand = pick["chosen"]
+        spec = cand["plan"]
+        slug = uuid_slug(cand["title"])
+        from . import planner as plannermod
+        steps = plannermod.steps_for(spec["capability"], spec.get("args") or {}, slug)
+        # 同一能力已有完成的版本 → 在同一项目上开 v2，而不是换 uuid 重建
+        done = [p for p in self.projects.list(status="done")
+                if (p.get("plan") or {}).get("capability") == spec["capability"]]
+        if done:
+            p = done[-1]
+            self.projects.revise(p["id"], steps,
+                                 reason=f"材料内容变化（fp {seen.get('fingerprint')}→{fp}）",
+                                 sources_fp=fp)
+            self.sched.add("project.advance", time.time() + 2,
+                           {"action": "continue", "id": p["id"]})
+            self.projects.advance(p["id"], max_steps=1)
+            _json.dump({"fingerprint": fp, "revised": p["id"], "reason": pick["reason"]},
+                       open(path, "w", encoding="utf-8"))
+            return {"revised": p["id"], "version": p["version"], "reason": pick["reason"],
+                    "fingerprint": fp, "scores": pick["scores"]}
+        res = self._advance_project({"action": "propose", "title": cand["title"],
+                                     "origin": cand.get("origin", "self"),
+                                     "plan": spec})
         _json.dump({"fingerprint": fp, "created": res.get("created"),
                     "reason": pick["reason"]}, open(path, "w", encoding="utf-8"))
         return {"created": res.get("created"), "reason": pick["reason"],
@@ -286,53 +321,63 @@ class Hub:
                 return {"skipped": "已有进行中的项目"}
             title = (payload.get("title") or "").strip()
             origin_hint = payload.get("origin") or ("user_request" if title else "self")
+            from . import planner as plannermod
             cands = self.projects.propose()
+            pick = None
             if title:
-                if not any(k in title for k in ("索引", "整理", "去重", "资料")):
-                    return {"unsupported": f"当前只支持公开资料的索引/去重，不做「{title}」"}
+                spec = payload.get("plan") or plannermod.understand(
+                    title, payload.get("target"), self.rt.workspace)
+                if spec.get("missing"):
+                    return {"negotiate": spec["missing"]}
+                if not spec.get("capability"):
+                    return {"unsupported": spec.get("reason") or f"当前能力不支持「{title}」"}
                 from . import will as willmod
-                d = willmod.decide(self.rt.store, self.rt.clock, request=title,
-                                   target="notes", cost_units=0)
-                if d["verdict"] != "accept":
-                    return {"verdict": d["verdict"], "reason": d["reason"]}
-                cand = {"title": title, "why": "用户提出，内核已接受" if origin_hint == "user_request"
-                        else "材料变化触发", "origin": origin_hint}
+                args0 = spec.get("args") or {}
+                if origin_hint == "user_request":
+                    d = willmod.decide(self.rt.store, self.rt.clock, request=title,
+                                       target=args0.get("path") or args0.get("root"),
+                                       cost_units=0)
+                    if d["verdict"] != "accept":
+                        return {"verdict": d["verdict"], "reason": d["reason"]}
+                cand = {"title": title, "origin": origin_hint,
+                        "why": "用户提出，内核已接受" if origin_hint == "user_request"
+                        else "材料变化触发", "plan": spec}
             elif not cands:
                 return {"proposed": 0}
             else:
                 pick = self.local_chat.choose(cands)
                 cand = pick["chosen"]
                 if not cand:
-                    return {"waited": pick["reason"]}
+                    return {"waited": pick["reason"], "scores": pick["scores"]}
+                spec = cand.get("plan") or plannermod.understand(cand["title"], None,
+                                                                 self.rt.workspace)
+                if not spec.get("capability"):
+                    return {"waited": f"候选没有可执行计划：{cand['title']}"}
+            cap = spec["capability"]
+            if cap not in ("index", "dedupe", "search_page"):
+                return {"unsupported": spec.get("reason") or f"项目不支持 {cap}"}
             scan = self.rt.workspace.public_walk(".", want_text=False,
                                                  max_files=100, max_bytes=1024 * 1024)
             scan["files"] = [f for f in scan["files"]
                              if not (f["path"].startswith("notes/index-")
-                                     or f["path"].startswith("notes/dedupe-"))]
+                                     or f["path"].startswith("notes/dedupe-")
+                                     or f["path"].startswith("notes/search-"))]
             if not scan["files"]:
                 return {"skipped": "没有可处理的公开材料"}
             slug = uuid_slug(cand["title"])
-            from . import planner as plannermod
-            if title:
-                plan = plannermod.understand(title, "notes", self.rt.workspace)
-            else:
-                plan = {"capability": "index", "args": {}, "reason": "从真实缺口建索引"}
-            cap = plan.get("capability")
-            if cap not in ("index", "dedupe") and origin_hint == "self":
-                cap = "index"          # 自选候选默认建索引；用户标题仍须落在支持范围
-            if cap not in ("index", "dedupe"):
-                return {"unsupported": plan.get("reason") or f"项目不支持 {cap}"}
-            if cap == "dedupe" and not plan.get("args", {}).get("path"):
+            args = dict(spec.get("args") or {})
+            if cap == "dedupe" and not args.get("path"):
                 big = max((f for f in scan["files"]
                            if f["path"].endswith((".md", ".txt"))),
                           key=lambda f: f["bytes"], default=None)
                 if not big:
-                    return {"skipped": "没有可去重的文本文件"}
-                plan["args"] = {"path": big["path"]}
-            steps = plannermod.steps_for(cap, plan.get("args") or {}, slug)
-            index_path = steps[0]["args"].get("out", f"notes/index-{slug}.md")
+                    return {"negotiate": "去重需要一个具体的文本文件"}
+                args["path"] = big["path"]
+                spec = {**spec, "args": args}
+            steps = plannermod.steps_for(cap, args, slug)
+            index_path = steps[0]["args"].get("out")
             sources = []
-            for f in scan["files"][:8]:
+            for f in scan["files"][:12]:
                 try:
                     digest = self.rt.workspace.public_text(f["path"], max_bytes=64 * 1024)
                 except Exception:                    # noqa: BLE001
@@ -343,17 +388,21 @@ class Hub:
                                 if digest else None,
                                 "version": f"sha16:{hashlib.sha256(digest.encode()).hexdigest()[:12]}"
                                 if digest else "unreadable"})
+            markers = {"index": ["资料索引", "| 文件"],
+                       "dedupe": ["去重", "丢弃"],
+                       "search": ["检索", "没有匹配"]}[cap if cap != "search_page" else "search"]
             p = self.projects.create(
                 cand["title"], cand.get("why", ""), steps,
                 origin=cand.get("origin", "self"), artifact=index_path,
-                sources=sources, accept_markers=["资料索引", "| 文件"]
-                if cap == "index" else ["去重", "丢弃"])
+                sources=sources, accept_markers=markers,
+                plan=spec, sources_fp=self._fingerprint() if hasattr(self, "_fingerprint") else None)
             self.sched.add("project.advance", time.time() + 2,
                            {"action": "continue", "id": p["id"]})
             self.projects.advance(p["id"], max_steps=1)   # 立刻走第一步，回执可见
             return {"created": p["id"], "reason": "用户指定" if title else pick["reason"],
                     "signal": None if title else pick.get("signal"),
-                    "scores": None if title else pick.get("scores")}
+                    "scores": None if title else pick.get("scores"),
+                    "capability": cap, "plan": spec}
         pid = payload.get("id")
         if not pid:
             return {"skipped": True}
@@ -373,7 +422,23 @@ class Hub:
         def job(rt):
             text_ = text.strip()[:1000]
             if self.local:
-                return self.local_chat.say(text_)
+                r = self.local_chat.say(text_, execute=False)   # 统一走项目入口执行
+                if r.get("intent") == "work":
+                    from . import planner as plannermod
+                    pl = plannermod.understand(text_, r.get("target"), self.rt.workspace)
+                    if pl.get("capability") in ("index", "dedupe", "search_page") \
+                            and not self.projects.list(status="running"):
+                        sub = self._advance_project({"action": "propose", "title": text_,
+                                                     "origin": "user_request", "plan": pl})
+                        if sub.get("created"):
+                            r["project"] = sub["created"]
+                            r["reply"] = ((r.get("reply") or "")
+                                          + f"\n（已建项目 {sub['created']}：{pl.get('reason')}）")
+                        else:
+                            why = (sub.get("verdict") or sub.get("negotiate")
+                                   or sub.get("unsupported") or sub.get("waited") or "")
+                            r["reply"] = ((r.get("reply") or "") + f"\n（项目未建立：{why}）")
+                return r
             if not self.live:
                 rt.store.append("user_message", "user", "human_testimony",
                                 {"text": text_}, episode="web")

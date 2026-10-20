@@ -1,0 +1,24 @@
+{
+ "id": "prj-d159edde-flow",
+ "done": [
+  "search"
+ ],
+ "failed": [],
+ "status": "done",
+ "log": [
+  {
+   "step": "search",
+   "ok": true,
+   "out": {
+    "path": "notes/search-做一份离线可搜索的资料页-02ff9b.html",
+    "docs": 19,
+    "bytes": 9000,
+    "truncated": false,
+    "skipped": 1
+   },
+   "at": 1792502929.979753
+  }
+ ],
+ "created_at": 1792502929.9742076,
+ "updated_at": 1792502929.980541
+}

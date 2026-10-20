@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+import json
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -192,9 +193,73 @@ def t_choose_kernel():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_search_page():
+    d, rt = fresh()
+    try:
+        rt.workspace.execute("write", "notes/a.md",
+                             {"content": "薄荷记录：东侧窗台，叶片挺立。\n"})
+        rt.workspace.execute("write", "notes/b.md",
+                             {"content": "注入测试 </script><img src=x onerror=alert(1)> 尾巴\n"})
+        out = flows.run_step(rt, {"tool": "text.search_page",
+                                  "args": {"root": "notes", "out": "notes/search-t.html"}})
+        page = rt.workspace.public_text(out["path"], max_bytes=200 * 1024)
+        docs = json.loads(page.split('id="docs" type="application/json">', 1)[1]
+                          .split("</script>", 1)[0].replace("<\\/", "</"))
+        hit = flows.search_docs(docs, "叶片挺立")
+        miss = flows.search_docs(docs, "完全不存在的词")
+        check("R18 检索页命中真实段落", len(hit) == 1 and hit[0]["path"] == "notes/a.md",
+              f"docs={len(docs)} hit={len(hit)}")
+        check("R19 无关词无结果", miss == [], f"miss={len(miss)}")
+        check("R20 正文被转义，不成为可执行脚本",
+              "</script><img" not in page and '\\u003c/script' not in page
+              or "onerror" not in page.split("id=\"docs\"", 1)[1].split("</script>", 1)[0],
+              "escaped")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_fingerprint_content():
+    from types import SimpleNamespace
+    from karen.web import Hub
+    d, rt = fresh()
+    try:
+        ns = SimpleNamespace(rt=rt, state_dir=d)
+        rt.workspace.execute("write", "notes/a.md", {"content": "alpha"})
+        f1 = Hub._fingerprint(ns)
+        rt.workspace.execute("write", "notes/a.md", {"content": "bravo"})
+        f2 = Hub._fingerprint(ns)
+        check("R21 同长度内容变化改指纹", f1 != f2, f"{f1} vs {f2}")
+        rt.workspace.execute("write", "notes/index-old.md", {"content": "bravo"})
+        check("R22 自身产物不进指纹", Hub._fingerprint(ns) == f2, "artifact excluded")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_revise_same_project():
+    d, rt = fresh()
+    try:
+        from karen import project as pm, wiki as wm
+        ps = pm.Projects(rt, wm.Wiki(os.path.join(d, "wiki")))
+        p = ps.create("离线检索页", "材料变化", [{"id": "s1", "tool": "text.search_page",
+                                              "args": {"root": "notes", "out": "notes/search-x.html"}}],
+                      origin="self", plan={"capability": "search_page", "args": {"root": "notes"}},
+                      sources_fp="fp1")
+        ps.revise(p["id"], [{"id": "s1", "tool": "text.search_page",
+                             "args": {"root": "notes", "out": "notes/search-x.html"}}],
+                  reason="材料变化", sources_fp="fp2")
+        p2 = ps.get(p["id"])
+        check("R23 修订沿用同一项目 id", p2["id"] == p["id"] and p2["version"] == 2,
+              f"{p2['id']} v{p2['version']}")
+        check("R24 修订留下历史与依据",
+              p2["history"] and "材料变化" in p2["history"][-1]["reason"], str(p2["history"][-1])[:60])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
+    t_search_page(); t_fingerprint_content(); t_revise_same_project()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)

@@ -88,10 +88,21 @@ class LocalChat:
                         "path": None, "text": str(val), "verdict": "accept"}
             if cap == "index":
                 out = args.get("out") or "notes/index-live.md"
-                res = flows.run_step(self.rt, {"tool": "text.index", "args": {"out": out}})
+                step = {"tool": "text.index", "args": {"out": out}}
+                if args.get("root"):
+                    step["args"]["root"] = args["root"]
+                res = flows.run_step(self.rt, step)
                 return {"ok": True, "path": out,
                         "check": f"索引 {res['files']} 个文件，{res['bytes']} 字节"
                                  + ("；有跳过" if res.get("skipped") else ""),
+                        "verdict": "accept"}
+            if cap == "search_page":
+                out = args.get("out") or "notes/search-live.html"
+                res = flows.run_step(self.rt, {"tool": "text.search_page",
+                                               "args": {"root": args.get("root") or ".",
+                                                        "out": out}})
+                return {"ok": True, "path": out,
+                        "check": f"检索页 {res['docs']} 份资料，{res['bytes']} 字节",
                         "verdict": "accept"}
             if cap == "dedupe":
                 out = "notes/dedupe-live.md"
@@ -213,7 +224,7 @@ class LocalChat:
         return "记下这条规矩", f"以后按「{text[:40]}」来说"
 
     # ------------------------------------------------------------ say
-    def say(self, text: str) -> dict:
+    def say(self, text: str, execute: bool = True) -> dict:
         text = text.strip()[:400]
         uid = self.rt.store.append("user_message", "user", "human_testimony",
                                    {"text": text}, episode="talk")
@@ -253,9 +264,14 @@ class LocalChat:
                 if d["verdict"] != "accept":
                     decision = f"{d['verdict']}：{d['reason']}"
                 else:
-                    work = self._run_capability(plan, text, target)
-                    decision = "接受并完成" if work["ok"] else "接受但未完成"
-                    extra = f"执行结果：{work['check']}"
+                    if execute:
+                        work = self._run_capability(plan, text, target)
+                        decision = "接受并完成" if work["ok"] else "接受但未完成"
+                        extra = f"执行结果：{work['check']}"
+                    else:
+                        decision = "接受，交给项目入口按同一计划执行"
+                        extra = (f"计划：{plan.get('reason') or ''}；"
+                                 "执行结果尚未产生，不要报数字或字节数")
         elif u["intent"] in ("correct", "revoke"):
             ids, _ = self.talker._vocab()
             if (u.get("target") or "") in ids:
@@ -331,10 +347,26 @@ class LocalChat:
 
         snap = resident.snapshot(self.rt.store, self.projects)
         ints = snap["interests"]
-        relations = snap["affect"]["relation"]
-        scan = self.rt.workspace.public_walk(".", max_files=5)
+        scan = self.rt.workspace.public_walk(".", max_files=8)
+        texts = [f for f in scan["files"] if f["path"].endswith((".md", ".txt"))]
         has_material = bool(scan["files"])
-        running_cost = 0.0
+        try:
+            commits = [r["text"] for r in self.rt.store.conn.execute(
+                "SELECT text FROM commitments WHERE status='active'").fetchall()]
+        except Exception:                            # noqa: BLE001
+            commits = []
+        methods = []
+        if self.wiki:
+            try:
+                methods = [n["meta"].get("title", "") for n in self.wiki.all()
+                           if "method" in (n["meta"].get("tags") or "")]
+            except Exception:                        # noqa: BLE001
+                methods = []
+
+        def capability(c):
+            return ((c.get("plan") or {}).get("capability")
+                    or ("dedupe" if "去重" in c["title"] else
+                        "search_page" if ("搜索" in c["title"] or "检索" in c["title"]) else "index"))
 
         scored = []
         for c in cands[:3]:
@@ -345,39 +377,52 @@ class LocalChat:
                 key = (i["object"] or "").lower()
                 if not key:
                     continue
-                kws = [w for w in ("索引", "资料", "去重", "整理", "检索") if w in key]
+                kws = [w for w in ("索引", "资料", "去重", "整理", "检索", "搜索") if w in key]
                 if key in text or (kws and any(w in text for w in kws)):
                     match = max(match, float(i["weight"]))
-            feasible = 1.0 if has_material else 0.2
-            if "去重" in c["title"]:
-                feasible = 1.0 if any(f["path"].endswith((".md", ".txt")) for f in scan["files"]) else 0.1
-            score = 0.45 * laya_p + 0.30 * match + 0.15 * feasible + 0.10 * (1 - running_cost)
-            scored.append({"title": c["title"], "laya_p": round(laya_p, 3),
+            cap = capability(c)
+            need_text = True
+            feats = has_material and (len(texts) > 0 if need_text else True)
+            feasible = 1.0 if (feats and (cap != "dedupe" or texts)) else 0.0
+            commit = 1.0 if any(any(w in text for w in (t.lower()[:6],)) for t in commits) else 0.0
+            method = 1.0 if any(m and m.lower()[:4] in text for m in methods) else 0.0
+            score = (0.35 * laya_p + 0.30 * match + 0.20 * feasible
+                     + 0.10 * commit + 0.05 * method)
+            if feasible <= 0:
+                score = min(score, 0.30)             # 没材料不能靠 Laya 高分开工
+            scored.append({"title": c["title"], "capability": cap, "laya_p": round(laya_p, 3),
                            "interest": round(match, 2), "feasible": feasible,
+                           "commitment": commit, "method": method,
                            "score": round(score, 3), "cand": c})
         scored.sort(key=lambda s: -s["score"])
         best = scored[0]
         wait_p = float(probs.get("wait", 0.0))
-        # Laya 说等，但内核证据足够（兴趣+可行）时可以开始；仍记录它倾向等待。
+        used = ["laya_choice", "interests", "materials", "commitments", "methods"]
+        unused = ["valence", "arousal", "control", "uncertainty", "relation"]  # 只进表达，不进排序
         if best["score"] < 0.42:
             chosen = None
             reason = (f"证据不足：最高分 {best['score']:.2f}"
                       f"（Laya {best['laya_p']:.2f}，兴趣 {best['interest']:.2f}，"
-                      f"可行 {best['feasible']:.2f}），先等")
+                      f"可行 {best['feasible']:.2f}，承诺 {best['commitment']:.2f}），先等")
         else:
             chosen = best["cand"]
             reason = (f"内核选择：{best['title']}（score {best['score']:.2f}；"
                       f"Laya {best['laya_p']:.2f}，兴趣 {best['interest']:.2f}，"
-                      f"可行 {best['feasible']:.2f}）"
+                      f"可行 {best['feasible']:.2f}，承诺 {best['commitment']:.2f}，"
+                      f"方法 {best['method']:.2f}）"
                       + (f"；Laya 倾向等待 {wait_p:.2f}，但材料与兴趣支持开工" if wait_p >= 0.5 else ""))
         self.rt.store.append("notice", "karen", "self_report",
                              {"kind": "choose",
                               "chosen": chosen["title"] if chosen else None,
                               "signal": signal, "probs": {k: round(v, 3) for k, v in probs.items()},
-                              "scores": [{k: s[k] for k in ("title", "laya_p", "interest",
-                                                             "feasible", "score")} for s in scored],
+                              "scores": [{k: s[k] for k in ("title", "capability", "laya_p",
+                                                             "interest", "feasible", "commitment",
+                                                             "method", "score")} for s in scored],
+                              "factors_used": used, "factors_unused": unused,
                               "basis": reason, "state": state[:160]},
                              episode="life")
         return {"chosen": chosen, "reason": reason, "signal": signal,
-                "scores": [{k: s[k] for k in ("title", "laya_p", "interest",
-                                               "feasible", "score")} for s in scored]}
+                "factors_used": used, "factors_unused": unused,
+                "scores": [{k: s[k] for k in ("title", "capability", "laya_p", "interest",
+                                               "feasible", "commitment", "method", "score")}
+                           for s in scored]}

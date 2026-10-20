@@ -19,7 +19,54 @@ TOOLS = {
     # 已登记的确定性算子：只读写 workspace，无 shell、无网络、参数受限。
     "text.index": ("out",),
     "text.dedupe": ("path", "out"),
+    "text.search_page": ("root", "out"),
 }
+
+SEARCH_HTML = """<!doctype html><meta charset="utf-8">
+<title>{title}</title>
+<style>body{{font-family:system-ui,sans-serif;max-width:820px;margin:2rem auto;padding:0 1rem}}
+input{{width:100%;padding:.6rem;font-size:1rem;border:1px solid #ccc;border-radius:6px}}
+.hit{{border-bottom:1px solid #eee;padding:.6rem 0}} .p{{color:#666;font-size:.85rem}}
+mark{{background:#ffe9a8}} #q{{color:#888;font-size:.9rem}}</style>
+<h2>{title}</h2>
+<p id="q">共 {n} 份公开资料；输入关键词过滤（完全离线，无网络请求）。</p>
+<input id="s" placeholder="输入关键词…" autocomplete="off">
+<div id="out"></div>
+<script id="docs" type="application/json">{data}</script>
+<script>
+const docs = JSON.parse(document.getElementById('docs').textContent);
+const out = document.getElementById('out');
+function esc(s){{return s.replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));}}
+function render(q){{
+  out.innerHTML = '';
+  if(!q.trim()) return;
+  const needle = q.trim().toLowerCase();
+  let hits = 0;
+  for(const d of docs){{
+    const idx = d.text.toLowerCase().indexOf(needle);
+    if(idx < 0) continue;
+    hits++;
+    const start = Math.max(0, idx - 60), end = Math.min(d.text.length, idx + needle.length + 60);
+    const div = document.createElement('div'); div.className = 'hit';
+    div.innerHTML = '<div class="p">' + esc(d.path) + '</div>' +
+      esc(d.text.slice(start, idx)) + '<mark>' + esc(d.text.slice(idx, idx + needle.length)) +
+      '</mark>' + esc(d.text.slice(idx + needle.length, end));
+    out.appendChild(div);
+  }}
+  if(!hits) out.textContent = '没有匹配的资料。';
+}}
+document.getElementById('s').addEventListener('input', e => render(e.target.value));
+</script>
+"""
+
+
+def search_docs(docs: list[dict], query: str) -> list[dict]:
+    """与页面同一套匹配规则（小写子串），用于离线功能检查。"""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    return [d for d in docs if q in (d.get("text") or "").lower()]
+
 
 
 class FlowError(RuntimeError):
@@ -80,6 +127,21 @@ def _exec(rt, step: dict) -> dict:
         rt.workspace.execute("write", args["out"], {"content": "\n".join(kept) + "\n"})
         return {"path": args["out"], "mode": mode, "before": total,
                 "after": len(kept), "dropped": total - len(kept)}
+    if tool == "text.search_page":
+        import html as _html
+        root = args.get("root") or "."
+        title = args.get("title") or "资料检索"
+        scan = rt.workspace.public_walk(root, want_text=True, max_files=50,
+                                        max_bytes=512 * 1024)
+        docs = [{"path": f["path"], "text": (f["text"] or "")[:20000]}
+                for f in scan["files"]
+                if not f["path"].startswith(("notes/index-", "notes/dedupe-",
+                                             "notes/search-"))]
+        data = json.dumps(docs, ensure_ascii=False).replace("</", "<\\/")
+        page = SEARCH_HTML.format(title=_html.escape(title), n=len(docs), data=data)
+        rt.workspace.execute("write", args["out"], {"content": page})
+        return {"path": args["out"], "docs": len(docs), "bytes": len(page),
+                "truncated": scan["truncated"], "skipped": len(scan["skipped"])}
     raise FlowError(tool)
 
 

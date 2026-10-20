@@ -62,6 +62,10 @@ def understand(text: str, target: str | None, workspace) -> dict:
     """返回 {capability, args, missing, unsupported, reason}。"""
     t = (text or "").strip()
     low = t.lower()
+    if not target:
+        mpath = re.search(r"((?:notes|docs|src|out|projects)/[\w\-./]+)", t)
+        if mpath:
+            target = mpath.group(1).rstrip("，。,.!?！？")
 
     # 否定句不是执行请求
     if re.search(r"(别|不要|不用|不需要|先不).{0,8}(索引|整理|去重|总结)", t):
@@ -102,6 +106,11 @@ def understand(text: str, target: str | None, workspace) -> dict:
         scope = target or "."
         return {"capability": "index", "args": {"root": scope}, "reason": f"公开资料索引（范围 {scope}）"}
 
+    if ("搜索" in t or "检索" in t or "查找" in t):
+        scope = target or "."
+        return {"capability": "search_page", "args": {"root": scope},
+                "reason": f"离线检索小样（范围 {scope}）"}
+
     if any(k in t for k in ("总结", "要点", "摘录", "整理")):
         if not _has_text(target, workspace):
             return {"capability": "summarize", "missing": "需要指定文件或目录",
@@ -119,6 +128,11 @@ def steps_for(capability: str, args: dict, out_slug: str) -> list[dict]:
                 "args": {"out": f"notes/index-{out_slug}.md"}}
         if args.get("root"):
             step["args"]["root"] = args["root"]
+        return [step]
+    if capability == "search_page":
+        step = {"id": "search", "tool": "text.search_page",
+                "args": {"root": args.get("root") or ".",
+                         "out": f"notes/search-{out_slug}.html"}}
         return [step]
     if capability == "dedupe":
         return [{"id": "dedupe-exact", "tool": "text.dedupe",

@@ -102,7 +102,9 @@ def drop(hub):
 
 
 def t_create_branch():
-    hub = make_hub({"chosen": {"title": "整理需求优先级", "why": "缺口"},
+    hub = make_hub({"chosen": {"title": "整理需求优先级", "why": "缺口",
+                               "plan": {"capability": "index", "args": {"root": "."},
+                                        "reason": "公开资料索引"}},
                     "reason": "Laya 选择 整理需求优先级（0.71）",
                     "signal": "choice", "scores": [{"title": "整理需求优先级", "p": 0.71}]})
     res = Hub._advance_project(hub, {"action": "propose"})

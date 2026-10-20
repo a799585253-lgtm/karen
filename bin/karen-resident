@@ -17,9 +17,10 @@ alive() {
   local pid; pid="$(cat "$PIDFILE" 2>/dev/null || true)"
   [[ -n "$pid" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  # 只认自己的进程：命令行必须同时含 karen.web 和本端口
+  # 只认自己的进程：命令行必须同时含 karen.web、本端口、本实例目录
   tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "karen.web" || return 1
   tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "--port $PORT" || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "--state $HOME_DIR" || return 1
   return 0
 }
 
