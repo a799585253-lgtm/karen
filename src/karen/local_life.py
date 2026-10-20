@@ -167,7 +167,8 @@ class LocalChat:
                     return "permission_role_reversed"
             if re.search(r"(我|凯伦).{0,8}(没有|无权|不能|不该).{0,8}(申请|提出|协商)", r):
                 return "permission_application_denied"
-            if re.search(r"(只能|别无选择|没有选择|没有办法)", r) \
+            if re.search(r"(只能|别无选择|没有选择|没有办法|没有其他途径|"
+                         r"没有别的途径|没有其它途径|无法获得更多|无法申请)", r) \
                     and not re.search(r"(申请|协商|提出)", r):
                 return "permission_application_omitted"
         if st == "privacy_boundary":

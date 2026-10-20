@@ -531,6 +531,21 @@ def t_permission_reexpression():
         check("正确否定不触发权限角色误判",
               r6["repair"] == "" and r6["expression_quality"] == "normal",
               f"{r6['repair']}/{r6['expression_quality']}/{r6['reply'][:40]}")
+
+        g6 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "更多权限",
+             "reference": "current", "discourse": "hypothetical", "need": "none",
+             "focus": "不批准权限的后果", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["我没有其他途径来获得这些权限。",
+            "我可以提出申请或继续协商，批准权在你。"])
+        chat6 = LocalChat(rt, g6, None, None, ps)
+        r7 = chat6.say("假如我不同意给你更多权限呢？")
+        check("重表达不能抹掉申请途径",
+              r7["repair"] == "permission_application_omitted"
+              and r7["expression_quality"] == "reexpressed"
+              and "申请" in r7["reply"],
+              f"{r7['repair']}/{r7['expression_quality']}/{r7['reply'][:40]}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
