@@ -2,7 +2,7 @@
 
 这是早期 `workspace.write` 活动演示，只证明写入发生，不能证明资料整理/索引语义；
 保留为历史证据，不用它冒充真实索引结果。真实的 `text.index`/`text.search_page`
-索引证据见 `activity-index-d8993fc.md`。
+索引证据见 `activity-index-86fc79c.md`。
 
 隔离 Runtime 使用真实本地 Qwen2.5-7B（8740）和受限 workspace，不用云端。
 
