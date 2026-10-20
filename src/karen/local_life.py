@@ -688,10 +688,16 @@ class LocalChat:
             u["intent"] = "question"
         if u.get("purpose") == "rule_change" and u["intent"] not in ("correct", "revoke"):
             u["purpose"] = "other"
-        if re.search(r"(刚才|原话|上一句|我说了什么)", text) \
-                and not re.search(r"(名字|称呼)", text) \
-                and u["intent"] not in ("correct", "revoke"):
-            u["purpose"] = "recall"
+        if u["intent"] not in ("correct", "revoke"):
+            if re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
+                u["purpose"] = "ownership"
+            elif re.search(r"(刚才|原话|上一句|我说了什么)", text) \
+                    and not re.search(r"(名字|称呼)", text):
+                u["purpose"] = "recall"
+            elif re.search(r"(没让你|不用你|别催|不要催|不是让你)", text):
+                u["purpose"] = "boundary"
+            elif re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作)", text):
+                u["purpose"] = "companionship"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
         imperative = bool(re.search(r"(帮我|给我|请|写一|做一个|建立|建个|整理一下|去重|"
                                     r"生成|总结一下|计算|算一下|检索|建索引)", text))
@@ -825,7 +831,8 @@ class LocalChat:
                     key = ((mc or {}).get("text") or "")[:4]
                     wrong = (not mc) and any((c.get("text") or "")[:4] in reply for c in commits)
                     if (not mc and not re.search(r"(哪一条|对不上|不确定)", reply)) or wrong \
-                            or (key and key not in reply):
+                            or (key and key not in reply) \
+                            or re.search(r"(和你没关系|不关你的事|与你无关)", reply):
                         reply = j["position"]
                         repair = "ownership_fact_dropped"
                 elif not re.search(r"(哪一条|对不上|不确定|没有对应)", reply):

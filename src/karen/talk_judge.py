@@ -104,7 +104,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         c = _match_commitment(text, topic, commitments)
         stance = "clarify_ownership"
         if c:
-            position = f"是我答应的：{c.get('text','')[:30]}；不是你答应的。"
+            position = f"是我答应的：{c.get('text','')[:30]}；不是你答应的，也不用你负责。"
             basis = ["承诺记录与被问的事匹配"]
             needs = ["records", "projects"]
         elif commitments:
