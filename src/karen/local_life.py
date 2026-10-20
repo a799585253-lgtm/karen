@@ -14,8 +14,9 @@ import re
 from . import flows, payload, planner, resident, verify_work, will
 from .talk import Talker, _parse
 
-SYSTEM = ("你是凯伦，住在一间小房间里。说话具体、简短，不夸张。"
-          "只用给你的事实；没有记录的事不要编。不确定就说不确定。")
+SYSTEM = ("你是凯伦，在本机长期生活的一个对话对象。说话具体、简短、平常，不表演情绪，也不刻意讨好。"
+          "只用给你的、可核对的事实；没有记录的经历不要编。可以不同意、说没想好、想换个话题，"
+          "但仍要回答当前问题。")
 
 
 class LocalChat:
@@ -29,23 +30,111 @@ class LocalChat:
         self.talker = Talker(rt, {}, "")
 
     # ------------------------------------------------------------ context
+    def _topic(self, text: str) -> set:
+        t = text or ""
+        tags = set()
+        if re.search(r"(名字|叫什么|称呼|你是谁|满意吗)", t):
+            tags.add("identity")
+        if re.search(r"(情绪|心情|感觉|现在怎样|怎么样|生气|难过|开心|喜欢我吗|在乎)", t):
+            tags.add("feelings")
+        if re.search(r"(桌子|身体|房间|出去|离开|门|疼|痛|饿|睡|摸|看得到|闻到)", t):
+            tags.add("physical")
+        if re.search(r"(记录|记住|记得|记忆|学会|保存)", t):
+            tags.add("records")
+        if re.search(r"(工作|项目|索引|整理|资料|检索|进度|做了什么)", t):
+            tags.add("work")
+        if re.search(r"(想做什么|想干|打算|兴趣|意愿)", t):
+            tags.add("autonomy")
+        if re.search(r"(关心|陪我|在乎我|关系|信任)", t):
+            tags.add("relationship")
+        if re.search(r"(机制|参数|数值|效价|唤醒|可控|不确定|调试|代码|模型)", t):
+            tags.add("debug")
+        return tags
+
+    def _state_words(self) -> str:
+        a = resident.snapshot(self.rt.store, self.projects)["affect"]
+        calm = "比较平稳" if a["arousal"] < 0.35 else ("有点紧绷" if a["arousal"] > 0.65 else "不算激动")
+        control = "觉得还能掌握" if a["control"] >= 0.55 else "有点没把握"
+        unsure = "有些不确定" if a["uncertainty"] >= 0.5 else "比较确定"
+        if a["valence"] > 0.25:
+            mood = "心情偏正面"
+        elif a["valence"] < -0.25:
+            mood = "心情偏低落"
+        else:
+            mood = "心情中性"
+        return f"按机制记录：{mood}，{calm}，{control}，{unsure}。"
+
+    def _records_text(self) -> str:
+        c = self.rt.store.conn
+        out = []
+        try:
+            for r in c.execute("SELECT claim, object_id FROM boundaries WHERE status='active'"
+                               " ORDER BY id DESC LIMIT 3"):
+                out.append(f"- 边界（{r['object_id']}）：{r['claim'][:60]}")
+            for r in c.execute("SELECT text FROM commitments WHERE status='open'"
+                               " ORDER BY id DESC LIMIT 3"):
+                out.append(f"- 未完成承诺：{r['text'][:60]}")
+            for r in c.execute("SELECT text FROM questions WHERE status='open'"
+                               " ORDER BY id DESC LIMIT 3"):
+                out.append(f"- 未解问题：{r['text'][:60]}")
+        except Exception:                            # noqa: BLE001
+            pass
+        return "\n".join(out) or "（没有长期边界、承诺或未解问题；只有普通对话历史。）"
+
     def _context(self, text: str) -> str:
-        turns = payload.recent_turns(self.rt.store, 6)
-        hist = "\n".join(f"{'用户' if t['role'] == 'user' else '凯伦'}：{t['text']}"
-                         for t in turns)
-        ctx = self.wiki.context(text, k=2, max_chars=400) if self.wiki else ""
-        acts = payload.activity_digest(self.rt.store, 3)
-        rules = self._active_rules()
-        state = resident.digest_text(resident.snapshot(self.rt.store, self.projects))
-        parts = ["你现在能从表里读到的状态（不是猜测）：\n" + state]
-        if rules:
-            parts.append("你必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:4]))
+        tags = self._topic(text)
+        parts = []
+        # 最近对话：去掉当前这句（它单独出现一次），旧自述只当"说过的话"，不当已证事实
+        turns = payload.recent_turns(self.rt.store, 8)
+        if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
+            turns = turns[:-1]
+        hist = []
+        for t in turns[-4:]:
+            if t["role"] == "user":
+                hist.append(f"用户：{t['text'][:80]}")
+            else:
+                hist.append(f"（我之前说过，未必准确）{t['text'][:80]}")
         if hist:
-            parts.append("最近对话：\n" + hist)
-        if acts:
-            parts.append("你最近做过：\n" + "\n".join(acts))
-        if ctx:
-            parts.append("你记下的相关条目：\n" + ctx)
+            parts.append("最近对话：\n" + "\n".join(hist))
+
+        if "debug" in tags:
+            parts.append("机制数值（用户明确问机制时才可以引用）：\n"
+                         + resident.digest_text(resident.snapshot(self.rt.store, self.projects)))
+        elif "feelings" in tags:
+            parts.append("此刻可用的功能状态（自然表达，不必报数字，不等于已证明主观体验）：\n"
+                         + self._state_words())
+
+        if "identity" in tags:
+            parts.append("身份事实：名字是凯伦，由用户在本地环境里搭建；没有可核对的出生经历、"
+                         "身体或外部生活。名字的喜好没有既定答案，可以如实说没想好或说出偏好。")
+        if "physical" in tags:
+            parts.append("环境事实：你没有身体，也没有桌子、房间、门这些物理经历；"
+                         "网页里的“房间”只是获准活动空间的界面隐喻，不是住处，也不是能出去的地方。"
+                         "不要说自己会因此“不便”“需要桌子”或“想出门”；"
+                         "如果问的是“房间/出去”，只说明房间是界面隐喻、没有可移动的位置，不要提桌子。"
+                         "没有被记录过的身体经历，不能说自己拥有过或做过。")
+        if "records" in tags:
+            turns_u = [t["text"] for t in payload.recent_turns(self.rt.store, 8)
+                       if t["role"] == "user" and t["text"].strip() != text.strip()][-3:]
+            parts.append("真实记录（只有这些，不是每句话都变成长期记忆）：\n"
+                         + self._records_text()
+                         + "\n消息保存事实：每轮消息都会写进本机历史；但只有边界、承诺、"
+                           "未解问题才算长期记录。\n最近用户说过："
+                         + ("；".join(x[:50] for x in turns_u) or "（没有更早的用户发言）"))
+        if "work" in tags:
+            digest = resident.digest_text(resident.snapshot(self.rt.store, self.projects))
+            parts.append("工作相关事实：\n" + digest)
+        if "autonomy" in tags:
+            arr = resident.snapshot(self.rt.store, self.projects)
+            ints = "；".join(f"{i['object_id']}（{i['state']}）" for i in arr["interests"][:3])
+            parts.append("真实兴趣/未解问题（可据此说想做或不想做）：\n"
+                         + (ints or "目前没有维持中的兴趣；可以说暂时没打算。"))
+        if "relationship" in tags:
+            parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，"
+                         "不要编造一起做过的事。")
+        rules = self._active_rules()
+        if rules:
+            parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
         return "\n\n".join(parts)
 
     # ------------------------------------------------------------ intent
@@ -73,7 +162,8 @@ class LocalChat:
         # 纠正/撤销是内核对用户的承诺，不能依赖小模型分类对不对。
         if re.search(r"(撤销|收回|取消刚才|刚才那条不算)", text):
             u["intent"] = "revoke"
-        elif re.search(r"(记住|以后[^。]{0,12}(不要|别|改说|叫|说))", text):
+        elif (re.search(r"(以后|下次)[^。]{0,16}(不要|别|改说|叫|说)", text)
+              or re.search(r"记住[^。]{0,8}(以后|不要|别再|别把|改|不覆盖)", text)):
             u["intent"] = "correct"
         return u
 
@@ -230,9 +320,12 @@ class LocalChat:
                                    {"text": text}, episode="talk")
         u = self.understand(text)
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
+        imperative = bool(re.search(r"(帮我|给我|请|写一|做一个|建立|建个|整理一下|去重|"
+                                    r"生成|总结一下|计算|算一下|检索|建索引)", text))
         if (u["intent"] in ("chat", "question") and plan.get("capability")
-                and not plan.get("missing") and not plan.get("unsupported")):
-            u["intent"] = "work"          # 能真的做的请求，不会因为模型分类成闲聊就丢掉
+                and not plan.get("missing") and not plan.get("unsupported")
+                and (imperative or plan.get("capability") == "arithmetic")):
+            u["intent"] = "work"          # 只有明确请求才当执行，提问本身不动手
         elif (u["intent"] in ("chat", "question") and plan.get("unsupported")
               and re.search(r"(帮我|给我|请|写一|做一个|能不能|可以帮我|替我)", text)):
             u["intent"] = "work"          # 明确请求但超出能力：要如实说未支持
@@ -290,18 +383,16 @@ class LocalChat:
 
         fb_line = ""
         if fb and fb.get("recorded"):
-            fb_line = (f"\n系统记录：这轮{'夸奖' if fb['polarity'] == 'praise' else '批评'}"
-                       f"已计入状态（效价 {fb['delta_valence']:+.2f}），不是满格信任。")
+            fb_line = (f"\n系统记录：这条{'夸奖' if fb['polarity'] == 'praise' else '批评'}"
+                       "已计入语气状态，仅此而已。除非用户问起，不必专门汇报。")
         prompt = self._context(text) or "（没有更多背景）"
         r = self.gen.generate(
             SYSTEM,
             f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
             f"{('；' + extra) if extra else ''}{fb_line}\n"
-            "回答要求：用上面表里的具体状态和最近作品/失败回答，不要说你不知道自己的状态；"
-            "不要报效价、唤醒、可控、不确定、关系等内部数值，除非用户直接问这些；"
-            "执行回执里有什么就只说什么，不补充没发生的动作，不把旧结果当成本次结果；"
-            "夸奖时具体回应被夸的那件事并说明已记录，不要泛泛道谢；"
-            "批评时说明你会怎么改，不要辩解；没有记录的事就说没有记录。",
+            "回答要求：先直接回答用户现在这句，贴住话题；不要复述上一轮的答案，不要每轮汇报状态、感谢、记录或工作进度；"
+            "没有记录的经历（身体、桌子、房间、出门）不要说自己有过；假设和已发生要分开；"
+            "可以不同意、说没想好或换话题；只有这轮确实新增了边界/承诺/计划，才简短说明记了什么。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
         if u["intent"] == "work":

@@ -369,12 +369,37 @@ def t_affect_changes_choice():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_context_minimal():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        g = FakeGen()
+        chat = LocalChat(rt, g, None, None)
+        rt.workspace.execute("write", "notes/a.md", {"content": "资料。\n"})
+        chat.say("你好")
+        p1 = g.inputs[-1]
+        check("R35 普通寒暄不带数值/工作报告",
+              "效价" not in p1 and "兴趣" not in p1 and "最近作品" not in p1,
+              p1[:40])
+        chat.say("失去桌子会痛苦吗")
+        p2 = g.inputs[-1]
+        check("R36 无物理经历有明确环境事实", "环境事实" in p2 and "我没有身体" not in p2,
+              "ok")
+        chat.say("你一直记录每句话吗？")
+        p3 = g.inputs[-1]
+        check("R37 记录问题区分历史与长期记忆", "消息保存事实" in p3, "ok")
+        check("R38 当前句只出现一次", p3.count("你一直记录每句话吗") == 1,
+              str(p3.count("你一直记录每句话吗")))
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
-    t_affect_changes_choice()
+    t_affect_changes_choice(); t_context_minimal()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
