@@ -25,7 +25,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     # 追问句本身没有话题，沿用最近一条助手发言作为当前话题
     if re.match(r"^(为什么|怎么|那|然后|继续|回到|还有|所以)", focus):
         for t in reversed(recent):
-            if t.get("role") == "assistant" and (t.get("text") or "").strip():
+            if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
                 focus = t["text"].strip()[:60]
                 break
     names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
@@ -132,4 +132,5 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     return {"stance": stance, "position": position,
             "basis": "；".join(basis) or "当前没有更多依据",
             "needs": needs, "uncertainty": round(unc, 2),
+            "focus_used": focus[:60],
             "confidence": 0.75 if act in ("chat", "question") else 0.85}

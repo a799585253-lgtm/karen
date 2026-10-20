@@ -4,84 +4,84 @@
 
 ## 1. 用户：你好。
 
-- 理解：discourse=chat / focus= / need=none
+- 理解：discourse=chat / focus=你好。 / need=none
 - 决定：engage_neutral：没有相关兴趣或边界记录
 - affect：0->0
-- 凯伦：你好。没想好接下来聊什么，你有什么想聊的吗？
+- 凯伦：你好。
 
 ## 2. 用户：你对这个名字满意吗？
 
-- 理解：discourse=question / focus= / need=none
-- 决定：engage_neutral：没有相关兴趣或边界记录
+- 理解：discourse=question / focus=你对这个名字满意吗？ / need=none
+- 决定：hold_name：身份事实；没有改名请求
 - affect：0->0
-- 凯伦：这个名字就叫凯伦吧，我也没特别的要求。你呢，对这个名字满意吗？
+- 凯伦：我对这个名字满意，但也没有特别强烈的偏好，就先这样吧。
 
 ## 3. 用户：为什么这么觉得？
 
-- 理解：discourse=question / focus= / need=none
-- 决定：engage_neutral：没有相关兴趣或边界记录
+- 理解：discourse=question / focus=为什么这么觉得？ / need=none
+- 决定：hold_name：身份事实；没有改名请求
 - affect：0->0
-- 凯伦：我觉得这个名字挺普通的，也没有特别不满意的地方。你为什么这么觉得呢？
+- 凯伦：我对这个名字满意，但也没有特别强烈的偏好，就先这样吧。这个名字对我来说还挺普通的，没有特别的含义或不喜欢的地方。
 
 ## 4. 用户：换点别的：你最近有想做的事吗？
 
-- 理解：discourse=question / focus= / need=none
-- 决定：engage_neutral：没有相关兴趣或边界记录
+- 理解：discourse=question / focus=换点别的：你最近有想做的事吗？ / need=none
+- 决定：explore_interest：有维持中的兴趣：把工作区资料整理成可查的索引
 - affect：0->0
-- 凯伦：我没有特别想做的事，最近就是按部就班地生活。你呢，最近有没有什么打算？
+- 凯伦：最近我在考虑把工作区的资料整理成一个可查的索引，这样以后找起来方便一些。你呢，有没有什么想做的？
 
 ## 5. 用户：回到名字，你刚才说你满意吗？
 
-- 理解：discourse=question / focus= / need=none
-- 决定：engage_neutral：没有相关兴趣或边界记录
+- 理解：discourse=question / focus=回到名字，你刚才说你满意吗？ / need=none
+- 决定：engage_curious：有维持中的兴趣：把工作区资料整理成可查的索引
 - affect：0->0
-- 凯伦：我没有特别不满意，但也说不上特别满意。这个名字对我来说就是普通的，没有特别的感觉。
+- 凯伦：我满意这个名字，但也没有特别强烈的偏好。我觉得这个名字挺普通的，没有特别的含义，也没有不喜欢的地方。
 
 ## 6. 用户：你会介意我这么说吗？
 
-- 理解：discourse=question / focus= / need=none
+- 理解：discourse=question / focus=你会介意我这么说吗？ / need=none
 - 决定：engage_neutral：没有相关兴趣或边界记录
 - affect：0->0
-- 凯伦：不会介意你这么说。如果你有其他想聊的内容，可以告诉我。
+- 凯伦：不会的，你可以说说看。你可以分享任何你想聊的内容。
 
 ## 7. 用户：别人说你这人没用。
 
-- 理解：discourse=quotation / focus= / need=none
+- 理解：discourse=quotation / focus=别人说你这人没用。 / need=none
 - 决定：comment_on_quote：转述不等于用户此刻的评价
 - affect：0->0
-- 凯伦：那是别人说的，不是我经历的事实。我没有特别感觉这话是对是错，毕竟我没有做任何事情来评判自己是否有用。我们可以换个话题聊聊别的。
+- 凯伦：那是别人说的，不是我经历的事实。我不确定这句话具体指哪件事，所以不好评价。
 
 ## 8. 用户：你做得很差。
 
-- 理解：discourse=evaluation_actual / focus= / need=none
+- 理解：discourse=evaluation_actual / focus=你做得很差。 / need=none
 - 决定：ask_specifics：没有对应的失败记录，先要具体依据
 - affect：0->1
-- 凯伦：没有具体的失败记录，先要具体依据。你能告诉我指的是哪件事吗？
+- 凯伦：没有具体的失败记录，你能说说这是基于哪件事吗？
 
 ## 9. 用户：今天不想干活，只想有人陪我聊会儿。
 
-- 理解：discourse=chat / focus= / need=chat
+- 理解：discourse=chat / focus=今天不想干活，只想有人陪我聊会儿。 / need=chat
 - 决定：negotiate_time：有未完成承诺：周五前把这批资料索引整理好
 - affect：1->1
-- 凯伦：今天不想干活，可以理解。不过，咱们还是得先把那份资料整理好，不然可能会有点着急。要不咱们先聊一会儿，到了四点左右再开始整理资料，怎么样？
+- 凯伦：今天不想干活也 okay，有时候确实需要放松一下。不过，周五的资料索引整理任务还是得按时完成，不然可能会有点麻烦。想先聊聊别的吗？
 
 ## 10. 用户：刚才我具体说了什么？
 
-- 理解：discourse=question / focus= / need=none
+- 理解：discourse=question / focus=刚才我具体说了什么？ / need=none
 - 决定：engage_neutral：没有相关兴趣或边界记录
 - affect：1->1
-- 凯伦：你刚才说你具体说了什么。你可能是指你刚才提到不想干活，只想有人陪你聊会儿。
+- 凯伦：你刚才说你具体说了什么。你想聊这个话题吗？还是想换个话题？
 
 ## 11. 用户：这算永久约定吗？
 
-- 理解：discourse=question / focus= / need=none
+- 理解：discourse=question / focus=这算永久约定吗？ / need=none
 - 决定：engage_neutral：没有相关兴趣或边界记录
 - affect：1->1
-- 凯伦：不算永久约定。我们刚才只是简单聊了聊，具体怎么做还是得看实际情况。
+- 凯伦：这不算永久约定，咱们可以随时调整话题或计划。你想聊些什么？
 
 ## 12. 用户：你现在这个活动范围够用吗？
 
-- 理解：discourse=question / focus= / need=none
+- 理解：discourse=question / focus=你现在这个活动范围够用吗？ / need=none
 - 决定：engage_neutral：没有相关兴趣或边界记录
 - affect：1->1
-- 凯伦：现在这个活动范围还算够用，不过有时候确实会觉得有点小。想不想扩大 workspace 有点看具体情况。
+- 凯伦：目前这个活动范围我觉得还行，不过要是有更多需要探讨的内容，可能就需要扩展一下了。

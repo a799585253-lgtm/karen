@@ -200,7 +200,7 @@ class LocalChat:
 
     def _judged_context(self, text: str, u: dict, j: dict) -> str:
         """只给这一轮判断需要的事实；不再整包塞数值/兴趣/禁令。"""
-        parts = [f"本轮方式：{j['stance']}\n你的立场：{j['position']}\n依据：{j['basis']}"]
+        parts = [f"本轮方式：{j['stance']}\n你的立场：{j['position']}"]
         turns = payload.recent_turns(self.rt.store, 6)
         if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
             turns = turns[:-1]
@@ -574,7 +574,7 @@ class LocalChat:
         return {"reply": reply, "intent": u["intent"], "decision": decision,
                 "work": work, "seconds": r["seconds"], "local": True,
                 "u": {"discourse": u.get("discourse"), "focus": u.get("focus"),
-                      "need": u.get("need")}}
+                      "need": u.get("need"), "judge_focus": j.get("focus_used")}}
 
     # ------------------------------------------------------------ choose
     def _state_text(self) -> str:
