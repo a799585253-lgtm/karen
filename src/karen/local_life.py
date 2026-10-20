@@ -198,20 +198,51 @@ class LocalChat:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
         return "\n\n".join(parts)
 
+    def _meta_private(self, meta: dict) -> bool:
+        """meta 本身或它引用的来源事件是私人，就不能借公开外壳复活。"""
+        if payload._private(meta):
+            return True
+        ids = []
+        for k in ("source_event", "source_event_id", "quoted_event", "quoted_event_id"):
+            v = meta.get(k)
+            if isinstance(v, int):
+                ids.append(v)
+        for k in ("referenced_event_ids", "references", "refs"):
+            v = meta.get(k)
+            if isinstance(v, list):
+                ids.extend(x for x in v if isinstance(x, int))
+        for eid in ids[:20]:
+            row = self.rt.store.conn.execute(
+                "SELECT payload FROM events WHERE id=?", (eid,)).fetchone()
+            if not row:
+                continue
+            try:
+                p = json.loads(row["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if isinstance(p, dict) and payload._private(p):
+                return True
+        return False
+
     def _last_assistant_meta(self, before: int | None = None) -> dict:
         q = ("SELECT payload FROM events WHERE kind='assistant_message'"
-             + (" AND id<?" if before else "") + " ORDER BY id DESC LIMIT 1")
-        row = self.rt.store.conn.execute(q, ((before,) if before else ())).fetchone()
-        if not row:
-            return {}
-        try:
-            p = json.loads(row["payload"])
-        except Exception:                            # noqa: BLE001
-            return {}
-        return p.get("meta") if isinstance(p.get("meta"), dict) else {}
+             + (" AND id<?" if before else "") + " ORDER BY id DESC LIMIT 40")
+        rows = self.rt.store.conn.execute(q, ((before,) if before else ()))
+        for row in rows:
+            try:
+                p = json.loads(row["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if not isinstance(p, dict) or payload._private(p):
+                continue
+            m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
+            if not m or self._meta_private(m):
+                continue
+            return m
+        return {}
 
-    def _dialog_facts(self, uid: int | None, limit: int = 8) -> list[dict]:
-        """只把用户原话和助手当轮已核准元信息带回来；不回读生成正文当立场。"""
+    def _dialog_facts(self, uid: int | None, limit: int = 40) -> list[dict]:
+        """只把公开的用户原话和助手元信息带回来；私人和私密引用一律跳过。"""
         q = "SELECT id,kind,payload FROM events WHERE kind IN ('user_message','assistant_message')"
         args: list = []
         if uid:
@@ -225,12 +256,16 @@ class LocalChat:
                 p = json.loads(r["payload"])
             except Exception:                        # noqa: BLE001
                 continue
+            if not isinstance(p, dict) or payload._private(p):
+                continue
             if r["kind"] == "user_message":
                 t = (p.get("text") or "").strip()
                 if t:
                     out.append({"role": "user", "id": r["id"], "text": t[:80]})
             else:
                 m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
+                if not m or self._meta_private(m):
+                    continue
                 if m.get("topic") or m.get("position"):
                     out.append({"role": "karen", "id": r["id"],
                                 "topic": (m.get("topic") or "")[:50],
@@ -238,16 +273,25 @@ class LocalChat:
                                 "stance": m.get("stance") or ""})
         return out
 
+    def _previous_user_event(self, uid: int) -> tuple[int, str] | None:
+        rows = self.rt.store.conn.execute(
+            "SELECT id,payload FROM events WHERE kind='user_message' AND id<? "
+            "ORDER BY id DESC LIMIT 40", (uid,))
+        for row in rows:
+            try:
+                p = json.loads(row["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if not isinstance(p, dict) or payload._private(p):
+                continue
+            text = (p.get("text") or "").strip()
+            if text:
+                return int(row["id"]), text[:120]
+        return None
+
     def _previous_user_text(self, uid: int) -> str:
-        row = self.rt.store.conn.execute(
-            "SELECT payload FROM events WHERE kind='user_message' AND id<? "
-            "ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
-        if not row:
-            return ""
-        try:
-            return (json.loads(row["payload"]).get("text") or "").strip()[:120]
-        except Exception:                            # noqa: BLE001
-            return ""
+        got = self._previous_user_event(uid)
+        return got[1] if got else ""
 
     def _judged_context(self, text: str, u: dict, j: dict, uid: int | None = None) -> str:
         """只给这一轮判断需要的事实；当前问句不冒充历史证据。"""
@@ -278,19 +322,9 @@ class LocalChat:
         if purpose == "explanation":
             parts.append("这是对上一话题的解释追问；按上一轮已核准话题继续，不要复述用户这一句当事实。")
         if purpose == "recall" or j["stance"] == "recall_recent":
-            prev = []
-            if uid:
-                rows = list(self.rt.store.conn.execute(
-                    "SELECT id,payload FROM events WHERE kind='user_message' AND id<? "
-                    "ORDER BY id DESC LIMIT 2", (uid,)))
-                for r in reversed(rows):
-                    try:
-                        t = json.loads(r["payload"]).get("text", "").strip()
-                    except Exception:                # noqa: BLE001
-                        t = ""
-                    if t:
-                        prev.append(f"[事件{r['id']}] {t[:80]}")
-            parts.append("可核对的原话（当前问题不是证据）：\n" + ("\n".join(prev) or "（没有更早发言）"))
+            got = self._previous_user_event(uid) if uid else None
+            parts.append("可核对的原话（当前问题不是证据）：\n"
+                         + (f"[事件{got[0]}] {got[1][:80]}" if got else "（没有更早的公开发言）"))
         if "records" in needs:
             parts.append("真实记录：\n" + self._records_text()
                          + "\n消息保存事实：每轮消息会写进本机历史，但普通聊天不构成永久约定。")

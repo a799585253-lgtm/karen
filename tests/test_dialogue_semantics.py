@@ -280,9 +280,65 @@ def t_recall_event_id():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_private_history_filtered():
+    d, rt = fresh()
+    try:
+        chat = chat_with(rt, [], [])
+        pub_u = rt.store.append("user_message", "user", "human_testimony",
+                                {"text": "PUBLIC_EARLIER_OK", "private": False})
+        pub_a = rt.store.append("assistant_message", "karen", "self_report",
+                                {"text": "公开旧回复", "meta": {"topic": "PUBLIC_TOPIC",
+                                                            "position": "PUBLIC_STANCE",
+                                                            "source_event": pub_u}})
+        priv_u = rt.store.append("user_message", "user", "human_testimony",
+                                 {"text": "SYNTHETIC_PRIVATE_SENTINEL", "private": True})
+        rt.store.append("assistant_message", "karen", "self_report",
+                        {"text": "SYNTHETIC_PRIVATE_TOPIC", "visibility": "private",
+                         "meta": {"topic": "SYNTHETIC_PRIVATE_TOPIC",
+                                  "position": "SYNTHETIC_PRIVATE_POSITION",
+                                  "source_event": priv_u}})
+        # 公开外壳引用私密来源：不能借 meta 洗白
+        rt.store.append("assistant_message", "karen", "self_report",
+                        {"text": "貌似公开", "meta": {"topic": "PUBLIC_LAUNDER",
+                                                  "position": "PUBLIC_LAUNDER",
+                                                  "source_event": priv_u}})
+        cur = rt.store.conn.execute(
+            "SELECT MAX(id) m FROM events").fetchone()["m"]
+        facts = chat._dialog_facts(cur)
+        blob = json.dumps(facts, ensure_ascii=False)
+        check("私人事件不进 _dialog_facts", "SYNTHETIC_PRIVATE" not in blob
+              and "PUBLIC_EARLIER_OK" in blob, blob[:100])
+        meta = chat._last_assistant_meta(before=cur)
+        check("最近私人meta不回退泄漏，找更早公开meta",
+              meta.get("topic") == "PUBLIC_TOPIC", str(meta)[:80])
+        check("私密引用不能借公开meta洗白", chat._last_assistant_meta(before=cur).get("topic")
+              != "PUBLIC_LAUNDER", str(meta)[:80])
+        prev = chat._previous_user_event(cur)
+        check("回忆向前找公开发言", prev and prev[1] == "PUBLIC_EARLIER_OK", str(prev))
+        ctx = chat._judged_context("就刚才那句话，原话是什么？",
+                                   {"purpose": "recall"},
+                                   {"stance": "recall_recent", "position": "x",
+                                    "needs": ["recent"]}, cur)
+        check("表达上下文不含私人哨兵", "SYNTHETIC_PRIVATE" not in ctx, ctx[-100:])
+        g = Gen([
+            {"intent": "question", "purpose": "recall", "topic": "原话",
+             "reference": "previous_statement", "discourse": "quotation",
+             "need": "none", "focus": "原话", "understanding": "问原话"},
+        ], ["你刚才说的是：“PUBLIC_EARLIER_OK”"])
+        chat.gen = g
+        r = chat.say("就刚才那句话，原话是什么？")
+        joined = "\n".join(g.prompts)
+        check("understand/表达输入都不含私人哨兵",
+              "SYNTHETIC_PRIVATE" not in joined and "SYNTHETIC_PRIVATE" not in r["reply"],
+              joined[-100:])
+        check("公开历史仍可回忆", "PUBLIC_EARLIER_OK" in r["reply"], r["reply"][:40])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
-    t_pending_confirmation(); t_recall_event_id()
+    t_pending_confirmation(); t_recall_event_id(); t_private_history_filtered()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
