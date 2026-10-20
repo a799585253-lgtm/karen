@@ -71,7 +71,10 @@ def check() -> int:
     return 0 if ok else 3
 
 
-def train(base: str, steps: int, smoke: bool, offload: str = "") -> int:
+def train(base: str, steps: int, smoke: bool, offload: str = "",
+          seq: int | None = None, lora_r: int = 8, lora_alpha: int = 16,
+          lora_dropout: float = 0.0, out_dir: str | None = None,
+          target_modules: list[str] | None = None) -> int:
     if check() != 0:
         return 3
     from datasets import load_dataset
@@ -88,16 +91,16 @@ def train(base: str, steps: int, smoke: bool, offload: str = "") -> int:
                                     f"<|im_start|>assistant\n"
                                     f"{json.dumps(r.get('decision', {}), ensure_ascii=False)}"
                                     f"<|im_end|>"})
-    out_dir = os.path.join(OUT, "gen-sft-smoke" if smoke else "gen-sft")
-    seq = int(os.environ.get("KAREN_TRAIN_SEQ", "1024"))
+    out_dir = out_dir or os.path.join(OUT, "gen-sft-smoke" if smoke else "gen-sft")
+    seq = int(seq or os.environ.get("KAREN_TRAIN_SEQ", "1024"))
     kw_load = dict(model_name=base, max_seq_length=seq, load_in_4bit=True, dtype=None)
     if offload:
         kw_load["offload_layers"] = offload          # "auto"：显存放不下的层留在内存里流式加载
     model, tok = FastLanguageModel.from_pretrained(**kw_load)
-    model = FastLanguageModel.get_peft_model(model, r=8, lora_alpha=16,
-                                             lora_dropout=0.0, bias="none",
+    model = FastLanguageModel.get_peft_model(model, r=lora_r, lora_alpha=lora_alpha,
+                                             lora_dropout=lora_dropout, bias="none",
                                              use_gradient_checkpointing="unsloth",
-                                             target_modules=["q_proj", "k_proj", "v_proj", "o_proj"])
+                                             target_modules=target_modules or ["q_proj", "k_proj", "v_proj", "o_proj"])
     os.makedirs(out_dir, exist_ok=True)
     kw = dict(output_dir=out_dir, max_steps=steps, per_device_train_batch_size=1,
               gradient_accumulation_steps=1, learning_rate=2e-4, logging_steps=1,
@@ -138,8 +141,10 @@ def train(base: str, steps: int, smoke: bool, offload: str = "") -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--base", default="Qwen/Qwen2.5-7B-Instruct")
-    ap.add_argument("--steps", type=int, default=10)
+    ap.add_argument("--config", default="", help="training/unsloth_sft.yaml")
+    ap.add_argument("--dry-run", action="store_true", help="只打印生效参数，不加载模型")
+    ap.add_argument("--base", default=None)
+    ap.add_argument("--steps", type=int, default=None)
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--offload", default="", help='显存不足时用 "auto"（层放内存中流式加载）')
     a = ap.parse_args()
@@ -148,7 +153,20 @@ def main() -> int:
     if not os.path.exists(DATA):
         print("先跑 tools/eval_scenarios.py --build")
         return 2
-    return train(a.base, a.steps, a.smoke, a.offload)
+    if not a.config:
+        return train(a.base or "Qwen/Qwen2.5-7B-Instruct", a.steps or 10, a.smoke, a.offload)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from train_config import effective, load
+    cfg = load(a.config, "gen")
+    eff = effective(cfg, {"base": a.base, "steps": a.steps})
+    eff["target_modules"] = (cfg.get("lora") or {}).get("target_modules")
+    print("生效参数：" + json.dumps(eff, ensure_ascii=False))
+    if a.dry_run:
+        return 0
+    return train(eff["base"], eff["steps"], a.smoke, a.offload,
+                 seq=eff["seq"], lora_r=eff["lora_r"], lora_alpha=eff["lora_alpha"],
+                 lora_dropout=eff["lora_dropout"], out_dir=eff["out"],
+                 target_modules=eff["target_modules"])
 
 
 if __name__ == "__main__":

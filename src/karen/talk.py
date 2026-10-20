@@ -27,6 +27,16 @@ DISCOURSES = ("chat", "question", "hypothetical", "quotation",
 def _str(v, n: int) -> str:
     return v.strip()[:n] if isinstance(v, str) else ""
 
+
+def _enum(v, allowed):
+    if not isinstance(v, str):
+        return None
+    for part in v.split("|"):
+        p = part.strip()
+        if p in allowed:
+            return p
+    return None
+
 TEMP_HINTS = ("今天", "这次", "这回", "暂时", "先别", "一会儿")
 
 
@@ -47,8 +57,11 @@ def _parse(text: str) -> dict:
         return {"valid": False, "reason": f"JSON 错误: {e.msg}"}
     if not isinstance(obj, dict) or obj.get("intent") not in INTENTS:
         return {"valid": False, "reason": "intent 不合法"}
-    disc = obj.get("discourse")
-    need = obj.get("need")
+    disc = _enum(obj.get("discourse"), DISCOURSES)
+    need = _enum(obj.get("need"), ("chat", "help", "none"))
+    focus = _str(obj.get("focus"), 80)
+    if "|" in focus:
+        focus = ""
     return {"valid": True, "intent": obj["intent"],
             "target": _str(obj.get("target"), 200) or None,
             "action": _str(obj.get("action"), 80) or None,
@@ -56,7 +69,7 @@ def _parse(text: str) -> dict:
             "claim": _str(obj.get("claim"), 300),
             "temporary": bool(obj.get("temporary")),
             "discourse": disc if disc in DISCOURSES else None,
-            "focus": _str(obj.get("focus"), 80),
+            "focus": focus,
             "need": need if need in ("chat", "help", "none") else "none",
             "understanding": _str(obj.get("understanding"), 300)}
 

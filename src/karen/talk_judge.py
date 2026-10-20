@@ -16,7 +16,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
           boundaries: list[dict], running: list[dict],
           failures: list[dict] | None = None,
           commitments: list[dict] | None = None,
-          recent: list[dict] | None = None) -> dict:
+          recent: list[dict] | None = None, text: str = "") -> dict:
     act = (u.get("discourse") or "chat").strip()
     need = (u.get("need") or "none").strip()
     focus = (u.get("focus") or "").strip()
@@ -30,8 +30,19 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
                 break
     names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
     unc = float(affect.get("uncertainty", 0.3))
+    blob = (focus + " " + (text or "")).strip()
 
-    if act == "hypothetical":
+    if re.search(r"(你答应|我答应|谁答应|是你.{0,6}还是我|责任归属)", blob):
+        stance = "clarify_ownership"
+        if commitments:
+            position = f"是我答应的：{commitments[0].get('text','')[:30]}；不是你答应的。"
+            basis = ["承诺记录属于凯伦"]
+        else:
+            position = "这件事不是我答应的，记录里没有我的承诺。"
+            basis = ["没有对应承诺记录"]
+        needs = ["records", "projects"]
+
+    elif act == "hypothetical":
         stance = "answer_hypothetical"
         if boundaries:
             position = "如果只是问着玩，我不会当成真的；但涉及越界的话，我会说明我的边界。"
@@ -64,7 +75,8 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             basis = ["没有对应的失败记录，先要具体依据"]
         needs = ["affect_words", "records"]
 
-    elif need == "chat":
+    elif need == "chat" and not re.search(
+            r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", blob):
         commitments = commitments or []
         if commitments:
             stance = "negotiate_time"
@@ -89,7 +101,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["身份事实；没有改名请求"]
         needs = ["identity"]
 
-    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", focus):
+    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", blob):
         if running:
             nxt = (running[0].get("next_steps") or [""])[0]
             stance = "continue_project"
@@ -119,7 +131,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["明确请求"]
         needs = ["projects", "records"]
 
-    elif names and re.search(r"(索引|资料|检索|项目|工作|整理)", focus):
+    elif names and re.search(r"(索引|资料|检索|项目|工作|整理)", blob):
         stance = "engage_curious"
         position = f"可以接着聊「{names[0]}」相关的事，我有兴趣。"
         basis = ["有维持中的兴趣：" + names[0]]

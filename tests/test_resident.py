@@ -562,6 +562,12 @@ def t_participation_varies():
                               recent=[{"role": "karen", "text": "我最近想继续整理索引。"}])
         check("R58 显式回到名字不被上一话题覆盖", j6["stance"] == "hold_name", j6["stance"])
         check("R59 承诺归属不被推给用户", "不会催你" in j3["position"], j3["position"][:40])
+        j7 = talk_judge.judge(rt.store, None,
+                              {"discourse": "question", "focus": "近况", "need": "chat"},
+                              affect=aff, interests=[{"object": "索引"}],
+                              boundaries=[], running=[{"title": "检索页"}],
+                              commitments=[{"text": "周五交付"}], text="你最近有想做的事吗？")
+        check("R60 自主提问优先于陪聊", j7["stance"] == "continue_project", j7["stance"])
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

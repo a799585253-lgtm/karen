@@ -198,10 +198,24 @@ class LocalChat:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
         return "\n\n".join(parts)
 
-    def _judged_context(self, text: str, u: dict, j: dict) -> str:
+    def _judged_context(self, text: str, u: dict, j: dict, uid: int | None = None) -> str:
         """只给这一轮判断需要的事实；不再整包塞数值/兴趣/禁令。"""
         parts = [f"本轮方式：{j['stance']}\n你的立场：{j['position']}"]
-        turns = payload.recent_turns(self.rt.store, 6)
+        turns = payload.recent_turns(self.rt.store, 8)
+        if uid is not None:
+            rows = list(self.rt.store.conn.execute(
+                "SELECT id, payload FROM events WHERE kind='user_message' AND id<? "
+                "ORDER BY id DESC LIMIT 3", (uid,)))
+            prev = []
+            for r in reversed(rows):
+                try:
+                    t = json.loads(r["payload"]).get("text", "").strip()
+                except Exception:                    # noqa: BLE001
+                    t = ""
+                if t:
+                    prev.append(f"[事件{r['id']}] {t[:60]}")
+            if prev:
+                parts.append("更早的用户发言（按事件 id，当前问题不算）：\n" + "\n".join(prev))
         if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
             turns = turns[:-1]
         hist = []
@@ -266,14 +280,16 @@ class LocalChat:
         ctx = "\n".join(f"{'用户' if t['role']=='user' else '凯伦'}：{t['text'][:60]}"
                         for t in turns[-3:] if t["text"].strip() != text.strip())
         r = self.gen.generate(
-            "把用户这句话拆成意图，只输出 JSON："
-            '{"intent":"chat|work|correct|revoke|question","target":"",'
-            '"action":"","claim":"","temporary":false,'
-            '"discourse":"question|hypothetical|quotation|evaluation|request|chat",'
-            '"focus":"这句话在谈什么（沿用最近话题）","need":"chat|help|none",'
-            '"understanding":"一句话"}',
+            "把用户这句话拆成意图。只输出一个 JSON 对象；每个字段只填一个值，"
+            "不要照抄竖线候选，不要输出多个值。\n"
+            'intent 取值：chat / work / correct / revoke / question\n'
+            'discourse 取值：chat / question / hypothetical / quotation / evaluation / request\n'
+            'need 取值：chat / help / none\n'
+            "示例：{\"intent\":\"chat\",\"target\":\"\",\"action\":\"\",\"claim\":\"\","
+            "\"temporary\":false,\"discourse\":\"question\",\"focus\":\"名字偏好\","
+            "\"need\":\"none\",\"understanding\":\"问对名字是否满意\"}",
             (f"最近对话（供指代/话题延续）：\n{ctx}\n\n" if ctx else "")
-            + f"用户说：{text}", max_tokens=180, temperature=0.2)
+            + f"用户说：{text}", max_tokens=200, temperature=0.2)
         u = _parse(r["text"])
         if not u.get("valid"):
             u = {"valid": True, "intent": "chat", "target": None, "action": None,
@@ -467,6 +483,14 @@ class LocalChat:
         uid = self.rt.store.append("user_message", "user", "human_testimony",
                                    {"text": text}, episode="talk")
         u = self.understand(text)
+        # 保守核对：没有明确规则/请求词的问句，不能被模型判成纠正或派活
+        asks = text.rstrip().endswith(("吗", "？", "?"))
+        rule_mark = re.search(r"(以后|下次|记住|别再|不要|撤销|收回|取消刚才)", text)
+        req_mark = re.search(r"(帮我|给我|请|做一个|建立|整理一下|生成|检索|算一下)", text)
+        if u["intent"] in ("correct", "revoke") and not rule_mark:
+            u["intent"] = "question" if asks else "chat"
+        if asks and u["intent"] in ("work", "correct", "revoke") and not (rule_mark or req_mark):
+            u["intent"] = "question"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
         imperative = bool(re.search(r"(帮我|给我|请|写一|做一个|建立|建个|整理一下|去重|"
                                     r"生成|总结一下|计算|算一下|检索|建索引)", text))
@@ -493,7 +517,8 @@ class LocalChat:
                              boundaries=bounds, running=running,
                              failures=snap.get("blocked") or [],
                              commitments=commits,
-                             recent=payload.recent_turns(self.rt.store, 6))
+                             recent=payload.recent_turns(self.rt.store, 6),
+                             text=text)
         if u["intent"] in ("chat", "question"):
             decision = f"{j['stance']}：{j['basis']}"
             if re.search(r"(记录|记住|记得|约定|永久)", text):
@@ -550,17 +575,25 @@ class LocalChat:
         if fb and fb.get("recorded"):
             fb_line = (f"\n系统记录：这条{'夸奖' if fb['polarity'] == 'praise' else '批评'}"
                        "已计入语气状态，仅此而已。除非用户问起，不必专门汇报。")
-        prompt = self._judged_context(text, u, j) if u["intent"] in ("chat", "question") \
+        prompt = self._judged_context(text, u, j, uid) if u["intent"] in ("chat", "question") \
             else (self._context(text) or "（没有更多背景）")
+        decide_tail = "" if u["intent"] in ("chat", "question") else f"\n\n你的决定：{decision}"
         r = self.gen.generate(
             SYSTEM,
-            f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
+            f"{prompt}\n\n用户刚才说：{text}{decide_tail}"
             f"{('；' + extra) if extra else ''}{fb_line}\n"
             "回答要求：先直接回答用户现在这句；可以有自己的看法，也可以说没想好；"
             "不要每轮汇报状态、记录或感谢，不要反问对方想聊什么；"
             "没有记录的经历不要编；假设和已发生分开。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
+        if u["intent"] in ("chat", "question"):
+            need_self = j["stance"] in ("negotiate_time", "brief_chat", "clarify_ownership",
+                                        "continue_project", "explore_interest")
+            if need_self and not re.search(r"我", reply):
+                reply = j["position"]      # 参与约束被模型丢掉时，用已审定立场兜底
+            if j["stance"] == "negotiate_time" and not re.search(r"我的|我自己|我先", reply):
+                reply = j["position"]
         if u["intent"] == "work":
             ok = bool((work or {}).get("ok"))
             check = (work or {}).get("check")

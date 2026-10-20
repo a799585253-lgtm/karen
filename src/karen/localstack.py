@@ -151,16 +151,45 @@ class LocalGen:
         self.ngl = self.m.get("ngl", 99) if ngl is None else ngl
         self.ctx = ctx or self.m.get("ctx", 4096)
         self.proc: subprocess.Popen | None = None
+        self.reused = False
         self.log_path = os.path.expanduser(
             f"~/.local/share/karen/logs/localgen-{port}.log")
 
     # ------------------------------------------------------------ lifecycle
+    def _props(self) -> dict | None:
+        """读取端口上服务的 /props；不是 llama-server 或超时返回 None。"""
+        import urllib.request
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/props", timeout=2) as r:
+                return json.loads(r.read(200000).decode("utf-8", "ignore"))
+        except Exception:                            # noqa: BLE001
+            return None
+
+    def _identity_ok(self, props: dict | None) -> bool:
+        if not props:
+            return False
+        want = os.path.realpath(self.m["files"][0]["path"])
+        got = props.get("model_path") or props.get("model") or ""
+        if isinstance(got, list):
+            got = got[0] if got else ""
+        return os.path.realpath(str(got)) == want
+
     def start(self, timeout: float = 120.0) -> dict:
         if self.proc and self.proc.poll() is None:
             return {"started": True, "pid": self.proc.pid}
         v = verify(self.manifest, check_hash=True)     # 加载前必须过哈希
         if not v["ok"]:
             raise LocalUnavailable("模型清单校验失败：" + "；".join(v["problems"]))
+        # 端口已有服务：只复用身份/模型路径匹配的；否则拒绝，不杀它
+        props = self._props()
+        if props is not None:
+            if self._identity_ok(props):
+                self.reused = True
+                return {"started": True, "reused": True,
+                        "pid": None, "model": props.get("model_path")}
+            raise LocalUnavailable(
+                f"端口 {self.port} 已被其他模型占用（{props.get('model_path')}），拒绝复用也不会杀掉它")
         first = self.m["files"][0]["path"]
         os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
         log = open(self.log_path, "ab")
@@ -174,16 +203,20 @@ class LocalGen:
         except OSError as e:
             raise LocalUnavailable(f"运行时无法启动：{e}") from e
         deadline = time.time() + timeout
-        import socket
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise LocalUnavailable(f"llama-server 退出：{self.log_path}")
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=2):
-                    return {"started": True, "pid": self.proc.pid, "seconds":
+            props = self._props()
+            if props is not None:
+                if self._identity_ok(props):
+                    return {"started": True, "pid": self.proc.pid,
+                            "model": props.get("model_path"), "seconds":
                             round(timeout - (deadline - time.time()), 1)}
-            except OSError:
-                time.sleep(1.0)
+                self.proc.terminate()          # 端口被别的服务占了，收回自己的子进程
+                raise LocalUnavailable(
+                    f"端口 {self.port} 上有其他模型（{props.get('model_path')}），"
+                    "拒绝复用，也不杀那个进程")
+            time.sleep(1.0)
         raise LocalUnavailable(f"llama-server 未在 {timeout}s 内就绪：{self.log_path}")
 
     def stop(self) -> None:
@@ -218,18 +251,21 @@ class LocalGen:
                                      {"Content-Type": "application/json"})
         t0 = time.time()
         last = None
-        for _ in range(90):                       # 模型加载期间 /completion 会 503
+        deadline = t0 + 60.0                    # 总期限：模型不可用就明确失败，不无限重试
+        while time.time() < deadline:
             try:
-                with urllib.request.urlopen(req, timeout=300) as r:   # noqa: S310
+                with urllib.request.urlopen(req, timeout=30) as r:   # noqa: S310
                     data = json.loads(r.read())
                 break
             except urllib.error.HTTPError as e:
                 if e.code != 503:
                     raise
                 last = e
-                time.sleep(2.0)
+                time.sleep(1.0)
         else:
-            raise LocalUnavailable(f"模型一直未就绪：{last}")
+            raise LocalUnavailable(
+                f"本地模型 60s 内一直未就绪（{last}）；可稍后 retry 或查看 "
+                f"{self.log_path}")
         return {"text": (data.get("content") or "").strip(),
                 "tokens": data.get("tokens_predicted"),
                 "seconds": round(time.time() - t0, 2)}
