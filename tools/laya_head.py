@@ -28,9 +28,9 @@ OUT = os.path.join(ROOT, "training", "out", "laya-head.json")
 LABELS = ["accept", "negotiate", "decline"]
 
 
-def load_rows() -> list[dict]:
+def load_rows(path: str = SC) -> list[dict]:
     rows = []
-    for line in open(SC, encoding="utf-8"):
+    for line in open(path, encoding="utf-8"):
         s = json.loads(line)
         exp = (s.get("expected") or {}).get("verdict")
         if exp in LABELS:
@@ -114,10 +114,25 @@ def predict_text(text: str) -> int:
 
 
 def main() -> int:
+    global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--fit", action="store_true")
     ap.add_argument("--predict", default="")
+    ap.add_argument("--config", default="")
+    ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    rows_path = SC
+    if a.config:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from train_config import effective_head, load
+        eff = effective_head(load(a.config, "head"))
+        print("生效参数：" + json.dumps(eff, ensure_ascii=False))
+        if a.dry_run:
+            return 0
+        if eff["train_file"]:
+            rows_path = os.path.join(ROOT, eff["train_file"])
+        if eff["out_file"]:
+            OUT = os.path.join(ROOT, eff["out_file"])
     if a.predict:
         return predict_text(a.predict)
     if not a.fit:
@@ -131,7 +146,7 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": why}, ensure_ascii=False))
         return 2
 
-    rows = load_rows()
+    rows = load_rows(rows_path)
     if len(rows) < 3:
         print(json.dumps({"ok": False, "error": f"样本太少（{len(rows)}）"}, ensure_ascii=False))
         return 2

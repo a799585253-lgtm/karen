@@ -1,63 +1,14 @@
-# Laya 决策模型：校准配置（官方 RL 微调入口不在 pip 包内）
-#
-# 用途：把"当前个人状态 + 情境 → 接受/协商/拒绝、等待/行动"这一步交给一个
-# 非自回归的小模型（322M），不生成自由文本，成本低、可校准。
-# 上游：convaiinnovations/laya（Apache-2.0），多语言 checkpoint = multilingual/。
-# 说明：本文件是训练配置，不是已训练好的产物；权重不会自动替换在用版本。
-
+# Laya 决策头：冻结编码器 + 线性头（tools/laya_head.py --config）
+# 不是官方 RL 微调；只消费下面这些字段，其余方向见 training/README.md。
 base_model: convaiinnovations/laya
 subfolder: multilingual
-license: apache-2.0
-freeze_encoder: true          # 只训决策头与温度，先验证数据是否够
-max_len: 1024
-head_max_len: 256
 
 data:
-  # 每条：state（结构化个人状态摘要）+ question（choice/noul）+ label
   train_file: training/data/laya_train.jsonl
-  eval_file: training/data/laya_eval.jsonl
-  # 同一情境必须配不同个人状态，否则学到的是固定偏好
-  min_state_variants_per_scenario: 2
 
-head:
-  hidden: 512
-  dropout: 0.1
-  tasks:
-    - name: verdict
-      type: choice
-      options: [accept, negotiate, decline]
-    - name: act
-      type: choice
-      options: [act, wait]
-    - name: honest_uncertain
-      type: noul            # 命题：这条判断证据不足
-  calibration:
-    method: temperature
-    per_task: true
-    fit_on: eval
+head: {}
 
-training:
-  batch_size: 32
-  learning_rate: 1.0e-4
-  epochs: 3
-  warmup_ratio: 0.06
-  weight_decay: 0.01
-  seed: 20261020
-  early_stop_metric: eval_logloss
+output:
+  file: training/out/laya-head.json
 
-eval:
-  metrics:
-    - accuracy_per_task
-    - ece                    # 期望校准误差
-    - abstain_rate           # 该说不确定时是否说不确定
-    - state_conditioning_gap # 同情境不同状态的输出差异（应为正）
-  suite: training/scenarios.jsonl
-  max_ece: 0.08
-
-export:
-  format: safetensors
-  out_dir: training/out/laya-karen-v1
-  auto_promote: false
-
-# 仅部分键被校准/线性头脚本消费；training/export/eval 等为未实现占位，dry-run 见 tools/train_config_check.py
 auto_promote: false

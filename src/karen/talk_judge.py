@@ -22,8 +22,9 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     focus = (u.get("focus") or "").strip()
     failures = failures or []
     recent = recent or []
+    commitments = commitments or []
     # 追问句本身没有话题，沿用最近一条助手发言作为当前话题
-    if re.match(r"^(为什么|怎么|那|然后|所以)", focus):
+    if re.match(r"^(为什么|怎么|那|然后|所以|原因)", focus):
         for t in reversed(recent):
             if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
                 focus = t["text"].strip()[:60]
@@ -34,11 +35,14 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
 
     if re.search(r"(你答应|我答应|谁答应|是你.{0,6}还是我|责任归属)", blob):
         stance = "clarify_ownership"
-        if commitments:
+        if len(commitments) == 1:
             position = f"是我答应的：{commitments[0].get('text','')[:30]}；不是你答应的。"
             basis = ["承诺记录属于凯伦"]
+        elif len(commitments) > 1:
+            position = "我这边有几条承诺，你指的是哪一条？"
+            basis = ["多条承诺，指代不明确"]
         else:
-            position = "这件事不是我答应的，记录里没有我的承诺。"
+            position = "记录里没有对应的承诺，我不确定你在指哪件事。"
             basis = ["没有对应承诺记录"]
         needs = ["records", "projects"]
 
@@ -51,6 +55,12 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             position = "没发生过的事我不预先生气；真遇到我会看具体内容和场合再反应。"
             basis = ["没有已发生的冲突记录"]
         needs = ["affect_words"]
+
+    elif act == "quotation" and re.search(r"(刚才|原话|我说过|我上一句|前面我说)", blob):
+        stance = "recall_recent"
+        position = "我按刚才的对话原样说，不把现在的问句当证据。"
+        basis = ["按事件顺序取当前这句之前的发言"]
+        needs = ["recent", "records"]
 
     elif act == "quotation":
         stance = "comment_on_quote"
@@ -76,7 +86,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         needs = ["affect_words", "records"]
 
     elif need == "chat" and not re.search(
-            r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", blob):
+            r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试|近况|最近|琢磨)", blob):
         commitments = commitments or []
         if commitments:
             stance = "negotiate_time"
@@ -101,7 +111,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["身份事实；没有改名请求"]
         needs = ["identity"]
 
-    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", blob):
+    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试|近况|最近|琢磨)", blob):
         if running:
             nxt = (running[0].get("next_steps") or [""])[0]
             stance = "continue_project"
@@ -125,7 +135,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             basis = ["没有既有兴趣；作为试行意向，不是已会的事"]
             needs = ["affect_words"]
 
-    elif need == "help" or (u.get("intent") == "work"):
+    elif u.get("intent") == "work":
         stance = "work_request"
         position = "这是明确请求，按能力和授权范围处理。"
         basis = ["明确请求"]

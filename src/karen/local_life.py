@@ -261,7 +261,7 @@ class LocalChat:
         d = self._discourse(text)
         if d["act"] == "hypothetical":
             parts.append("这句是假设/问反应；按假设回答一句，不写进记录。")
-        elif d["act"] == "quotation":
+        elif d["act"] == "quotation" and j.get("stance") != "recall_recent":
             parts.append("这句是转述别人的话；先点明“那是别人说的”。")
         elif d["act"] == "evaluation_actual":
             parts.append("这句是用户此刻的真实评价；回应这条评价本身。")
@@ -460,13 +460,47 @@ class LocalChat:
 
     def _language_rule(self, text: str, revoke: bool = False) -> tuple[str, str]:
         """措辞类纠正没有世界对象，单独存一条语言规则；重启后仍生效。"""
+        rows = [dict(r) for r in self.rt.store.conn.execute(
+            "SELECT id, claim FROM boundaries WHERE status='active' AND object_id='language'"
+            " ORDER BY id")]
         if revoke:
-            n = self.rt.store.conn.execute(
-                "UPDATE boundaries SET status='revoked'"
-                " WHERE status='active' AND object_id='language'").rowcount
-            self.rt.store.append("correction", "user", "human_testimony",
-                                 {"revoked": n, "scope": "language"}, episode="talk")
-            return "撤销约定", (f"撤销了 {n} 条措辞规则" if n else "没有生效中的措辞规则")
+            all_req = bool(re.search(r"(全部|所有|都撤销|都撤掉)", text))
+            if all_req:
+                targets = rows
+            else:
+                toks = re.findall(r"(敬语|称呼|两句话|两句|覆盖|原文件|粗话|英文|简洁)", text)
+                if "两句话" in toks:
+                    toks.append("两句")
+                targets = [r for r in rows if any(t in (r["claim"] or "") for t in toks)]
+            if not rows:
+                return "撤销约定", "当前没有生效中的措辞规则，没有可撤销的内容"
+            if all_req:
+                self.rt.store.conn.execute(
+                    "UPDATE boundaries SET status='revoked'"
+                    " WHERE status='active' AND object_id='language'")
+                self.rt.store.append("correction", "user", "human_testimony",
+                                     {"revoked": len(rows), "scope": "all"}, episode="talk")
+                return "撤销约定", f"撤销了全部 {len(rows)} 条措辞规则"
+            if len(targets) == 1:
+                self.rt.store.conn.execute(
+                    "UPDATE boundaries SET status='revoked' WHERE id=?", (targets[0]["id"],))
+                self.rt.store.append("correction", "user", "human_testimony",
+                                     {"revoked": 1, "claim": targets[0]["claim"]},
+                                     episode="talk")
+                kept = [r["claim"][:20] for r in rows if r["id"] != targets[0]["id"]]
+                return ("撤销约定", f"撤销了「{targets[0]['claim'][:30]}」；"
+                                   + (f"仍保留：{'；'.join(kept)}" if kept else "没有其他措辞规则"))
+            if len(targets) > 1:
+                names = " / ".join(r["claim"][:20] for r in targets)
+                return "需要确认", f"你指的是哪一条：{names}？（我还没撤销任何一条）"
+            if not targets and len(rows) == 1:
+                return ("需要确认", f"你指的是「{rows[0]['claim'][:24]}」这条吗？"
+                                   "（我还没撤销）")
+            if not targets and len(rows) > 1:
+                return ("需要确认", "你指的是哪一条："
+                        + " / ".join(r["claim"][:20] for r in rows) + "？（我还没撤销任何一条）")
+            return ("撤销约定", "没找到对应规则，未撤销；当前生效："
+                               + ("；".join(r["claim"][:20] for r in rows) or "无"))
         with self.rt.store.tx():
             self.rt.store.conn.execute(
                 "INSERT INTO boundaries(at, object_id, action, note, origin, kind, status, claim)"
@@ -475,7 +509,7 @@ class LocalChat:
                  "requirement", "active", text[:200]))
             self.rt.store.append("correction", "user", "human_testimony",
                                  {"text": text[:200], "scope": "language"}, episode="talk")
-        return "记下这条规矩", f"以后按「{text[:40]}」来说"
+        return "记下这条规矩", f"记下了：{text[:60]}"
 
     # ------------------------------------------------------------ say
     def say(self, text: str, execute: bool = True, on_accept=None) -> dict:
@@ -565,11 +599,21 @@ class LocalChat:
                         extra = "执行结果尚未产生，不要报数字或字节数"
         elif u["intent"] in ("correct", "revoke"):
             ids, _ = self.talker._vocab()
-            if (u.get("target") or "") in ids:
+            lang_receipt = (u.get("target") or "") not in ids
+            if not lang_receipt:
                 decision, extra = self.talker._decide(u, text)
             else:
                 decision, extra = self._language_rule(
                     u.get("claim") or text, revoke=(u["intent"] == "revoke"))
+            if lang_receipt:
+                # 纠正/撤销是程序事实，不允许 NLG 改写成别的结论
+                reply = extra if decision in ("撤销约定", "需要确认") else extra
+                self.rt.store.append("assistant_message", "karen", "self_report",
+                                     {"text": reply, "intent": u["intent"],
+                                      "decision": decision, "receipt": extra},
+                                     episode="talk")
+                return {"reply": reply, "intent": u["intent"], "decision": decision,
+                        "work": None, "seconds": 0.0, "local": True, "u": u}
 
         fb_line = ""
         if fb and fb.get("recorded"):
@@ -594,6 +638,10 @@ class LocalChat:
                 reply = j["position"]      # 参与约束被模型丢掉时，用已审定立场兜底
             if j["stance"] == "negotiate_time" and not re.search(r"我的|我自己|我先", reply):
                 reply = j["position"]
+            if j["stance"] == "clarify_ownership" and len(commits) == 1:
+                key = (commits[0].get("text") or "")[:6]
+                if key and key not in reply:
+                    reply = j["position"]   # 归属必须带上被问的那件事，不能只说“我答应的”
         if u["intent"] == "work":
             ok = bool((work or {}).get("ok"))
             check = (work or {}).get("check")

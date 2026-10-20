@@ -92,6 +92,8 @@ def train(base: str, steps: int, smoke: bool, offload: str = "",
                                     f"{json.dumps(r.get('decision', {}), ensure_ascii=False)}"
                                     f"<|im_end|>"})
     out_dir = out_dir or os.path.join(OUT, "gen-sft-smoke" if smoke else "gen-sft")
+    if not os.path.isabs(out_dir):
+        out_dir = os.path.join(ROOT, out_dir)
     seq = int(seq or os.environ.get("KAREN_TRAIN_SEQ", "1024"))
     kw_load = dict(model_name=base, max_seq_length=seq, load_in_4bit=True, dtype=None)
     if offload:
@@ -106,9 +108,9 @@ def train(base: str, steps: int, smoke: bool, offload: str = "",
               gradient_accumulation_steps=1, learning_rate=2e-4, logging_steps=1,
               save_steps=max(steps, 1), report_to=[])
     try:
-        args = SFTConfig(max_seq_length=1024, **kw)
+        args = SFTConfig(max_seq_length=seq, **kw)
     except TypeError:
-        args = SFTConfig(max_length=1024, **kw)
+        args = SFTConfig(max_length=seq, **kw)
     try:
         trainer = SFTTrainer(model=model, processing_class=tok, train_dataset=ds, args=args)
     except TypeError:
@@ -119,7 +121,7 @@ def train(base: str, steps: int, smoke: bool, offload: str = "",
 
     # 重新加载候选并生成一条：证明保存的东西能装回去
     model2, tok2 = FastLanguageModel.from_pretrained(
-        model_name=out_dir, max_seq_length=1024, load_in_4bit=True, dtype=None)
+        model_name=out_dir, max_seq_length=seq, load_in_4bit=True, dtype=None)
     FastLanguageModel.for_inference(model2)
     probe = row_to_text(json.loads(open(DATA, encoding="utf-8").readline()))
     msgs = [{"role": "system", "content": INSTR}, {"role": "user", "content": probe}]

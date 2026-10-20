@@ -157,20 +157,39 @@ class LocalGen:
 
     # ------------------------------------------------------------ lifecycle
     def _props(self) -> dict | None:
-        """读取端口上服务的 /props；不是 llama-server 或超时返回 None。"""
+        """读取端口上服务的 /props；不是 llama-server 或字段异常返回 None。"""
         import urllib.request
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{self.port}/props", timeout=2) as r:
-                return json.loads(r.read(200000).decode("utf-8", "ignore"))
+                d = json.loads(r.read(200000).decode("utf-8", "ignore"))
         except Exception:                            # noqa: BLE001
             return None
+        if not isinstance(d, dict):
+            return None
+        model = d.get("model_path") or d.get("model")
+        if isinstance(model, list):
+            model = model[0] if model else ""
+        if not isinstance(model, str) or not model:
+            return None
+        d["_model"] = model
+        return d
+
+    def _health(self) -> bool:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
+                d = json.loads(r.read(2000).decode("utf-8", "ignore"))
+            return isinstance(d, dict) and d.get("status") in (None, "ok")
+        except Exception:                            # noqa: BLE001
+            return False
 
     def _identity_ok(self, props: dict | None) -> bool:
         if not props:
             return False
         want = os.path.realpath(self.m["files"][0]["path"])
-        got = props.get("model_path") or props.get("model") or ""
+        got = props.get("_model") or ""
         if isinstance(got, list):
             got = got[0] if got else ""
         return os.path.realpath(str(got)) == want
@@ -178,18 +197,20 @@ class LocalGen:
     def start(self, timeout: float = 120.0) -> dict:
         if self.proc and self.proc.poll() is None:
             return {"started": True, "pid": self.proc.pid}
-        v = verify(self.manifest, check_hash=True)     # 加载前必须过哈希
-        if not v["ok"]:
-            raise LocalUnavailable("模型清单校验失败：" + "；".join(v["problems"]))
-        # 端口已有服务：只复用身份/模型路径匹配的；否则拒绝，不杀它
+        # 端口已有服务：只复用身份/模型路径匹配且健康的；否则拒绝，不杀它
         props = self._props()
         if props is not None:
             if self._identity_ok(props):
+                if not self._health():
+                    raise LocalUnavailable("端口上的同模型服务还在加载（/health 未就绪）")
                 self.reused = True
                 return {"started": True, "reused": True,
-                        "pid": None, "model": props.get("model_path")}
+                        "pid": None, "model": props.get("_model")}
             raise LocalUnavailable(
-                f"端口 {self.port} 已被其他模型占用（{props.get('model_path')}），拒绝复用也不会杀掉它")
+                f"端口 {self.port} 已被其他模型占用（{props.get('_model')}），拒绝复用也不会杀掉它")
+        v = verify(self.manifest, check_hash=True)     # 仅真正加载前校验哈希
+        if not v["ok"]:
+            raise LocalUnavailable("模型清单校验失败：" + "；".join(v["problems"]))
         first = self.m["files"][0]["path"]
         os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
         log = open(self.log_path, "ab")
@@ -208,9 +229,9 @@ class LocalGen:
                 raise LocalUnavailable(f"llama-server 退出：{self.log_path}")
             props = self._props()
             if props is not None:
-                if self._identity_ok(props):
+                if self._identity_ok(props) and self._health():
                     return {"started": True, "pid": self.proc.pid,
-                            "model": props.get("model_path"), "seconds":
+                            "model": props.get("_model"), "seconds":
                             round(timeout - (deadline - time.time()), 1)}
                 self.proc.terminate()          # 端口被别的服务占了，收回自己的子进程
                 raise LocalUnavailable(
@@ -229,6 +250,9 @@ class LocalGen:
         self.proc = None
 
     def alive(self) -> bool:
+        if self.reused:
+            props = self._props()
+            return self._identity_ok(props) and self._health()
         return bool(self.proc and self.proc.poll() is None)
 
     # ------------------------------------------------------------ generate
