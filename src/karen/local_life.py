@@ -84,11 +84,24 @@ class LocalChat:
             return {"ok": False, "check": "没有可读的材料", "path": None,
                     "verdict": "accept"}
 
-        out = self.gen.generate(
-            "从材料里挑出最重要的三条信息。每条先原样抄一句材料里的句子（逐字照抄，不改写），"
-            "再用 '- ' 开头单独一行。不要补充材料里没有的内容。",
-            f"任务：{text}\n\n材料：\n{material[:1200]}", max_tokens=260)
-        text_out = (out["text"] or "").strip()
+        # 抽取式：模型只负责“选哪几句”，原文由程序逐字取出，避免改写造成编造。
+        sents = [s.strip() for s in re.split(r"[。！？\n]", material) if len(s.strip()) >= 8][:12]
+        if len(sents) < 3:
+            return {"ok": False, "check": "材料里的完整句子不足三条", "path": None,
+                    "verdict": "accept"}
+        listing = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(sents))
+        pick = self.gen.generate(
+            "下面每行是一句编号的原文。选出最重要的三条，只输出编号（例如 1,3,4），不要解释。",
+            listing, max_tokens=32, temperature=0.1)
+        ids = [int(x) for x in re.findall(r"\d+", pick["text"] or "")
+               if 1 <= int(x) <= len(sents)]
+        seen = []
+        for i in ids:
+            if i not in seen:
+                seen.append(i)
+        if len(seen) < 3:
+            seen = list(range(1, 4))
+        text_out = "\n".join("- " + sents[i - 1] for i in seen[:3])
 
         def reviewer(t: str, src: str, reqs: list) -> dict:
             r = self.gen.generate(
@@ -102,16 +115,6 @@ class LocalChat:
                 return {"ok": None, "reason": "审查输出不可解析"}
 
         res = verify_work.check(text_out, material, text, reviewer=reviewer)
-        if res["verdict"] != "pass":
-            # 一次有界返修：要求逐条照抄材料原句片段，仍不过就如实判失败。
-            fix = self.gen.generate(
-                "把下面的总结改写成三条要点，每条以 '- ' 开头、至少 8 个字，"
-                "并且必须照抄材料里连续的一小段原话（不要改写那一段）。只输出要点。",
-                f"材料：\n{material[:900]}\n\n原总结：\n{text_out[:400]}", max_tokens=240)
-            fixed = (fix["text"] or "").strip()
-            res2 = verify_work.check(fixed, material, text, reviewer=reviewer) if fixed else res
-            if res2["verdict"] == "pass":
-                text_out, res = fixed, res2
         ok = res["verdict"] == "pass"
         path = None
         if ok:

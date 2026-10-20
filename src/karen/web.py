@@ -226,7 +226,8 @@ class Hub:
                 origin=c.get("origin", "self"), artifact=path)
             self.sched.add("project.advance", time.time() + 2,
                            {"action": "continue", "id": p["id"]})
-            return {"created": p["id"], "basis": pick["basis"]}
+            return {"created": p["id"], "reason": pick.get("reason"),
+                    "signal": pick.get("signal"), "scores": pick.get("scores")}
         pid = payload.get("id")
         if not pid:
             return {"skipped": True}
@@ -366,9 +367,10 @@ class Hub:
                     for r in con.execute(
                         "SELECT occurred_at AS at, json_extract(payload,'$.text') AS text"
                         " FROM events"
-                        " WHERE (kind='observation' AND producer='world')"
+                        " WHERE ((kind='observation' AND producer='world')"
                         "    OR (kind='notice' AND json_extract(payload,'$.kind') IN"
-                        "        ('project','project_done','project_failed','choose'))"
+                        "        ('project','project_done','project_failed','choose')))"
+                        "   AND json_extract(payload,'$.text') IS NOT NULL"
                         " ORDER BY id DESC LIMIT 8")]
                 messages = [
                     {"id": r["id"], "at": r["at"], "role": r["role"], "text": r["text"]}

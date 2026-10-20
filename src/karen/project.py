@@ -62,11 +62,13 @@ class Projects:
 
     # ------------------------------------------------------------ create
     def create(self, title: str, why: str, steps: list[dict], *,
-               origin: str = "self", artifact: str | None = None) -> dict:
+               origin: str = "self", artifact: str | None = None,
+               accept_markers: list[str] | None = None) -> dict:
         pid = f"prj-{uuid.uuid4().hex[:8]}"
         p = {"id": pid, "title": title, "why": why, "origin": origin,
              "status": "running", "created_at": time.time(),
              "steps": steps, "artifact": artifact, "failures": [],
+             "accept_markers": accept_markers or ["依据", "结论", "下一步"],
              "next_steps": [], "history": []}
         # 流程状态独立存，便于暂停/恢复
         flow = flows.Flow(self.rt, {"id": f"{pid}-flow", "steps": steps},
@@ -102,9 +104,10 @@ class Projects:
                 body = open(art_path, encoding="utf-8").read().strip()
             lines = [l for l in body.splitlines() if l.strip()]
             # 验收：工件必须真的回答了这个缺口，而不是一段空泛笔记。
+            markers = p.get("accept_markers") or ["依据", "结论", "下一步"]
             ok_art = len(body) >= 60 and len(lines) >= 3 and (
                 p["why"][:8] in body
-                or sum(w in body for w in ("依据", "结论", "下一步", "因为", "所以")) >= 2)
+                or sum(w in body for w in markers) >= 2)
             if not ok_art:
                 p["status"] = "blocked"
                 p["failures"].append({"step": "artifact_check", "at": time.time(),

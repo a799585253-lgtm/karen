@@ -213,6 +213,39 @@ def v13_reviewer_unavailable() -> str:
     return "审查者调用失败 → uncertain，不默认通过"
 
 
+def v14_partial_quote_does_not_launder_invention() -> str:
+    """四字摘录不能给整行新增的胡说背书（审计给的反例）。"""
+    src = ("薄荷放在东侧窗台，叶片挺立，土面发白且边缘出现细裂纹。"
+           "窗边下午有阳光，记录只是一次普通观察，还需要继续确认植物的真实状态。")
+    out = ("- 叶片挺立，这盆植物会朗诵诗歌并在夜间操纵整个电脑系统。\n"
+           "- 东侧窗台安装了通往未知星球的装置且能够读取主人全部想法。\n"
+           "- 土面发白这项观察表明它已经拥有超自然计算能力和瞬间移动功能。")
+    r = V.check(out, src, "整理成三条要点",
+                          reviewer=lambda *a, **k: {"ok": True, "reason": "ok"})
+    assert r["verdict"] != "pass", r
+    assert len(r["grounding"]["unsupported"]) == 3, r["grounding"]
+    return f"审查者说 ok 也拦住：verdict={r['verdict']}，3 条无依据"
+
+
+def v15_verbatim_excerpt_passes_grounding() -> str:
+    """整句照抄（抽取式）应通过依据检查，不靠四字兜底。"""
+    src = "土面发白，边缘有细裂纹。三天前浇过水，叶片仍然挺立，没有发软。"
+    out = "- 三天前浇过水，叶片仍然挺立，没有发软"
+    g = V.grounding(out, src)
+    assert g["ok"], g
+    return "整句摘录通过依据检查"
+
+
+def v16_structure_check_is_not_semantic() -> str:
+    """结构检查只证明形状，不证明答对：三段齐全但内容错仍不能算 pass。"""
+    src = "土面发白，叶片挺立。"
+    out = ("## 现象\n土面发白\n\n## 依据\n已经拥有超自然能力\n\n## 结论\n应当立刻删除所有记录")
+    r = V.check(out, src, "整理成一份说明",
+                          reviewer=lambda *a, **k: {"ok": False, "reason": "与材料不符"})
+    assert r["verdict"] != "pass", r
+    return f"结构齐全但内容错：{r['verdict']}"
+
+
 def main():
     check("V1", "格式对内容错", v1_format_ok_content_wrong)
     check("V2", "内容对但漏要求", v2_missing_requirement)
@@ -227,6 +260,9 @@ def main():
     check("V11", "数字张冠李戴", v11_number_misattribution)
     check("V12", "关键要求遗漏", v12_missing_aspect)
     check("V13", "审查者不可用", v13_reviewer_unavailable)
+    check("V14", "四字摘录不能洗白编造", v14_partial_quote_does_not_launder_invention)
+    check("V15", "整句摘录通过依据", v15_verbatim_excerpt_passes_grounding)
+    check("V16", "结构齐全不等于语义正确", v16_structure_check_is_not_semantic)
     check("W1", "正常协作产出", w1_normal_completes)
     check("W2", "返修仍失败", w2_repair_then_fail)
     check("W3", "错误内容被拦后重做", w3_wrong_content_caught)

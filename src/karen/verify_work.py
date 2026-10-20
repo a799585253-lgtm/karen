@@ -159,16 +159,18 @@ def _norm_chars(text: str) -> str:
     return "".join(c for c in (text or "") if c not in STOP and not c.isspace())
 
 
-def _quotes_source(line: str, source: str, n: int = 4) -> bool:
-    """行内至少有 n 个连续字在原文里原样出现过。
+def _is_excerpt(line: str, source: str, min_len: int = 5) -> bool:
+    """整行必须是某一原文句子的连续片段（抽取式照抄）。
 
-    中文短句的 trigram 覆盖率天然偏低，改写句会被误判成"无依据"；
-    但照抄的短语是可核对的硬证据，所以给一条更窄的兜底。
+    只摘四个字不算：部分摘录不能给整行新增的断言背书。
     """
-    a, b = _norm_chars(line), _norm_chars(source)
-    if len(a) < n or len(b) < n:
+    a = _norm_chars(line)
+    if len(a) < min_len:
         return False
-    return any(a[i:i + n] in b for i in range(len(a) - n + 1))
+    for sent in re.split(r"[。！？!?\n]", source or ""):
+        if a in _norm_chars(sent):
+            return True
+    return False
 
 
 def grounding(text: str, source: str) -> dict:
@@ -182,7 +184,7 @@ def grounding(text: str, source: str) -> dict:
         g = _grams(ln)
         if g:
             hit = len(g & src) / len(g)
-            if hit < 0.20 and not _quotes_source(ln, source):
+            if hit < 0.20 and not _is_excerpt(ln, source):
                 unsupported.append({"text": ln[:60], "overlap": round(hit, 2)})
     for num in NUM.findall(text or ""):
         if num not in src_nums:
