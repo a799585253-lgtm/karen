@@ -378,7 +378,7 @@ def t_context_minimal():
         chat.say("你好")
         p1 = g.inputs[-1]
         check("R35 普通寒暄不带数值/工作报告",
-              "效价" not in p1 and "兴趣" not in p1 and "最近作品" not in p1,
+              "效价" not in p1 and "最近作品" not in p1 and "工作相关事实" not in p1,
               p1[:40])
         chat.say("失去桌子会痛苦吗")
         p2 = g.inputs[-1]
@@ -464,8 +464,14 @@ def t_talk_judge():
                               boundaries=[{"claim": "不要用敬语", "object_id": "language"}],
                               running=[])
         check("R49 状态与边界进入依据",
-              j3["stance"] == "reflect_on_identity" and "不确定" in j3["basis"]
+              j3["stance"] == "hold_name" and "不确定" in j3["basis"]
               and "敬语" in j3["basis"], j3["basis"][:60])
+        j4 = talk_judge.judge(rt.store, None,
+                              {"discourse": "chat", "focus": "最近想做的事", "need": "none"},
+                              affect=aff, interests=[{"object": "索引", "state": "maintained"}],
+                              boundaries=[], running=[])
+        check("R50 有真实兴趣时给出探索立场",
+              j4["stance"] == "explore_interest" and "索引" in j4["position"], j4["position"])
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

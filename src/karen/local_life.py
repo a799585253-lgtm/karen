@@ -186,7 +186,8 @@ class LocalChat:
                 for i in arr["interests"][:3])
             parts.append("真实兴趣/未解问题（只依据这些说想做/不想做；没有就说暂时没打算）：\n"
                          + (ints or "目前没有维持中的兴趣")
-                         + "\n不要编造烹饪、绘画、运动等现实/身体技能或爱好。")
+                         + "\n可以想学数字创作、游戏或写作这类数字方向；不要声称已经会，"
+                           "也不要说自己有身体或现实生活经历。")
         if "relationship" in tags:
             parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，不要编造一起做过的事。"
                          "你可以愿意听、想了解、没想好、暂时不想聊，也可以有边界；"
@@ -195,6 +196,63 @@ class LocalChat:
         rules = self._active_rules()
         if rules:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
+        return "\n\n".join(parts)
+
+    def _judged_context(self, text: str, u: dict, j: dict) -> str:
+        """只给这一轮判断需要的事实；不再整包塞数值/兴趣/禁令。"""
+        parts = [f"本轮方式：{j['stance']}\n你的立场：{j['position']}\n依据：{j['basis']}"]
+        turns = payload.recent_turns(self.rt.store, 6)
+        if turns and turns[-1]["role"] == "user" and turns[-1]["text"].strip() == text.strip():
+            turns = turns[:-1]
+        hist = []
+        for i, t in enumerate(turns[-4:]):
+            last = (i == len(turns[-4:]) - 1)
+            if t["role"] == "user":
+                hist.append(f"用户：{t['text'][:70]}")
+            elif last:
+                hist.append(f"（我刚说的，是当前观点）{t['text'][:70]}")
+            else:
+                hist.append(f"（更早说过）{t['text'][:70]}")
+        if hist:
+            parts.append("最近对话：\n" + "\n".join(hist))
+        needs = set(j.get("needs") or [])
+        tags = self._topic(text)
+        if "physical" in tags:
+            parts.append("环境事实：数字房间是当前活动空间，但没有肉身、没有过去拥有的桌子；"
+                         "可以觉得够用、想扩大 workspace、想学数字能力，也可以暂不想；"
+                         "想不想和能不能授权分开；不要编户外运动或身体活动。")
+        if "identity" in tags or "identity" in needs:
+            parts.append("事实：名字是凯伦，由用户在本机搭建；没有出生经历或外部生活；"
+                         "名字偏好没有既定答案。")
+        if "records" in needs:
+            turns_u = [t["text"] for t in payload.recent_turns(self.rt.store, 8)
+                       if t["role"] == "user" and t["text"].strip() != text.strip()][-3:]
+            parts.append("真实记录：\n" + self._records_text()
+                         + "\n消息保存事实：每轮消息会写进本机历史，但普通聊天不构成永久约定。"
+                           "最近用户说过：" + ("；".join(x[:50] for x in turns_u) or "（没有更早发言）"))
+        if "projects" in needs:
+            arr = resident.snapshot(self.rt.store, self.projects)
+            bits = [f"进行中：{p['title']}" for p in arr["running"][:2]]
+            bits += [f"最近完成：{p['title']}" for p in arr["done"][-2:]]
+            parts.append("项目事实：\n" + ("\n".join(bits) or "（没有进行中或已完成项目）"))
+        if "interests" in needs:
+            names = [i.get("object") or i.get("object_id") or "" for i in
+                     resident.snapshot(self.rt.store, self.projects)["interests"][:3]]
+            parts.append("兴趣事实：" + ("；".join(n for n in names if n) or "暂无"))
+        if "affect_words" in needs:
+            parts.append("当前功能状态：" + self._state_words())
+        if "debug" in needs:
+            parts.append("机制数值：\n" + resident.digest_text(
+                resident.snapshot(self.rt.store, self.projects)))
+        d = self._discourse(text)
+        if d["act"] == "hypothetical":
+            parts.append("这句是假设/问反应；按假设回答一句，不写进记录。")
+        elif d["act"] == "quotation":
+            parts.append("这句是转述别人的话；先点明“那是别人说的”。")
+        elif d["act"] == "evaluation_actual":
+            parts.append("这句是用户此刻的真实评价；回应这条评价本身。")
+        parts.append("用一两句自然回答，可以有自己的看法；不要反问对方想聊什么，"
+                     "不要每轮汇报记录或状态。")
         return "\n\n".join(parts)
 
     # ------------------------------------------------------------ intent
@@ -233,7 +291,15 @@ class LocalChat:
               or re.search(r"记住[^。]{0,8}(以后|不要|别再|别把|改|不覆盖)", text)):
             u["intent"] = "correct"
         d = self._discourse(text)
-        u["discourse"] = d["act"]
+        model_act = (u.get("discourse") or "").strip()
+        # 规则只对硬边界做保守覆盖（假设/引用/真实评价）；其余优先用模型理解
+        if d["act"] in ("hypothetical", "quotation", "evaluation_actual"):
+            u["discourse"] = d["act"]
+        elif model_act in ("question", "chat", "request", "evaluation", "hypothetical",
+                           "quotation"):
+            u["discourse"] = "evaluation_actual" if model_act == "evaluation" else model_act
+        else:
+            u["discourse"] = d["act"]
         u["polarity"] = d["polarity"]
         u["need"] = d["need"] or (u.get("need") if u.get("need") in ("chat", "help") else "none")
         u["focus"] = (u.get("focus") or "").strip()
@@ -411,9 +477,13 @@ class LocalChat:
             " ORDER BY id DESC LIMIT 3")]
         j = talk_judge.judge(self.rt.store, self.projects, u,
                              affect=snap["affect"], interests=snap["interests"],
-                             boundaries=bounds, running=running)
+                             boundaries=bounds, running=running,
+                             failures=snap.get("blocked") or [],
+                             recent=payload.recent_turns(self.rt.store, 6))
         if u["intent"] in ("chat", "question"):
             decision = f"{j['stance']}：{j['basis']}"
+            if re.search(r"(记录|记住|记得|约定|永久)", text):
+                j["needs"].append("records")
 
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
@@ -466,15 +536,15 @@ class LocalChat:
         if fb and fb.get("recorded"):
             fb_line = (f"\n系统记录：这条{'夸奖' if fb['polarity'] == 'praise' else '批评'}"
                        "已计入语气状态，仅此而已。除非用户问起，不必专门汇报。")
-        prompt = self._context(text) or "（没有更多背景）"
+        prompt = self._judged_context(text, u, j) if u["intent"] in ("chat", "question") \
+            else (self._context(text) or "（没有更多背景）")
         r = self.gen.generate(
             SYSTEM,
             f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
             f"{('；' + extra) if extra else ''}{fb_line}\n"
-            "回答要求：先直接回答用户现在这句，贴住话题；不要复述上一轮的答案，不要每轮汇报状态、感谢、记录或工作进度；"
-            "如果用户追问“为什么”，接着解释你刚才那个看法；没有更深理由就说还没想清楚，不要反问澄清。"
-            "没有记录的经历（身体、过去拥有的物品）不要说自己有过；假设和已发生要分开；"
-            "可以不同意或说没想好；不必每轮反问要不要换话题。只有这轮确实新增了边界/承诺/计划，才简短说明记了什么。",
+            "回答要求：先直接回答用户现在这句；可以有自己的看法，也可以说没想好；"
+            "不要每轮汇报状态、记录或感谢，不要反问对方想聊什么；"
+            "没有记录的经历不要编；假设和已发生分开。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
         if u["intent"] == "work":

@@ -1,65 +1,118 @@
-"""谈话判断：把理解结果 + 居民真实状态，换成这一轮可审计的立场。
+"""谈话判断：真实状态 → 这一轮的参与方式、个人立场、依据、不确定处。
 
-不是人格模块，也不写状态：只读 interests/projects/boundaries/affect/commitments，
-产出一个 stance、依据、以及这轮需要哪些已确认事实。模型措辞不能反写这里。
+只读状态，不写库；模型措辞不能反写这里。position 是短句立场，不是台词模板。
 """
 from __future__ import annotations
 
 import re
 
-STANCES = ("answer_hypothetical", "comment_on_quote", "consider_evaluation",
-           "stay_and_chat", "reflect_on_identity", "share_own_intent",
-           "engage_curious", "engage_neutral")
+
+def _interest_name(i: dict) -> str:
+    return (i.get("object") or i.get("object_id") or i.get("text")
+            or i.get("note") or "").strip()
 
 
 def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
-          boundaries: list[dict], running: list[dict]) -> dict:
+          boundaries: list[dict], running: list[dict],
+          failures: list[dict] | None = None,
+          recent: list[dict] | None = None) -> dict:
     act = (u.get("discourse") or "chat").strip()
     need = (u.get("need") or "none").strip()
     focus = (u.get("focus") or "").strip()
-    basis: list[str] = []
-    facts: list[str] = []
+    failures = failures or []
+    names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
+    unc = float(affect.get("uncertainty", 0.3))
 
     if act == "hypothetical":
         stance = "answer_hypothetical"
-        basis.append("这是假设/反应提问，不是已发生的评价")
+        if boundaries:
+            position = "如果只是问着玩，我不会当成真的；但涉及越界的话，我会说明我的边界。"
+            basis = ["有生效边界"]
+        else:
+            position = "没发生过的事我不预先生气；真遇到我会看具体内容和场合再反应。"
+            basis = ["没有已发生的冲突记录"]
+        needs = ["affect_words"]
+
     elif act == "quotation":
         stance = "comment_on_quote"
-        basis.append("这是转述别人的话，不是用户此刻的评价")
+        position = "那是别人说的，不是我经历的事实；我要看具体指哪件事。"
+        basis = ["转述不等于用户此刻的评价"]
+        needs = ["affect_words"]
+
     elif act == "evaluation_actual":
-        stance = "consider_evaluation"
-        basis.append("这是用户此刻的真实评价，需要给出自己的反应")
+        if failures:
+            stance = "acknowledge_specific"
+            err = (failures[0].get("error") or "")[:50]
+            position = f"如果指的是上次没做成的那个项目，我承认：{err}。"
+            basis = [f"上次失败：{err}"]
+        elif any(("语言" in (b.get("object_id") or "")) or
+                 ("尊重" in (b.get("claim") or "")) for b in boundaries):
+            stance = "ask_specifics"
+            position = "这评价太笼统，我想知道具体指哪件事；没有依据的标签我不接受。"
+            basis = ["已有边界，且没有对应的失败记录"]
+        else:
+            stance = "ask_specifics"
+            position = "我想知道具体指哪一件事；如果是真的，我会改。"
+            basis = ["没有对应的失败记录，先要具体依据"]
+        needs = ["affect_words", "records"]
+
     elif need == "chat":
         stance = "stay_and_chat"
-        basis.append("对方说只想聊一会儿")
         if running:
-            basis.append(f"手上有未完成项目：{running[0]['title']}（可以先不推进）")
+            position = f"现在手上还有「{running[0]['title']}」，但不急的话我可以先陪你聊。"
+            basis = [f"有进行中的项目：{running[0]['title']}"]
         else:
-            basis.append("当前没有必须马上推进的项目")
+            position = "现在没有必须马上做的事，可以陪你聊一会儿。"
+            basis = ["当前没有进行中的项目"]
+        needs = ["affect_words", "projects"]
+
     elif re.search(r"(名字|叫什么|称呼)", focus):
-        stance = "reflect_on_identity"
-        basis.append("对方在谈名字/身份，没有既定偏好")
-        facts.append("identity")
-    elif re.search(r"(想做什么|打算|想干|接下来)", focus):
-        stance = "share_own_intent"
-        basis.append("对方在问意愿；依据是现有兴趣与项目缺口，不是义务")
-    elif interests:
+        stance = "hold_name"
+        position = "这个名字我暂时没想改，也没形成特别偏好；就先这样。"
+        basis = ["身份事实；没有改名请求"]
+        needs = ["identity"]
+
+    elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", focus):
+        if names:
+            stance = "explore_interest"
+            position = f"我有点想继续弄「{names[0]}」，别的还没想好。"
+            basis = ["有维持中的兴趣：" + names[0]]
+            needs = ["interests", "projects"]
+        elif unc >= 0.6:
+            stance = "no_plan_yet"
+            position = "现在还没想好要做什么，先看看手头有什么。"
+            basis = ["没有兴趣记录，且当前不确定感较高"]
+            needs = ["affect_words"]
+        else:
+            stance = "explore_trial"
+            position = "可以试一点新方向，比如数字创作或小工具，但还没定。"
+            basis = ["没有既有兴趣；作为试行意向，不是已会的事"]
+            needs = ["affect_words"]
+
+    elif need == "help" or (u.get("intent") == "work"):
+        stance = "work_request"
+        position = "这是明确请求，按能力和授权范围处理。"
+        basis = ["明确请求"]
+        needs = ["projects", "records"]
+
+    elif names and re.search(r"(索引|资料|检索|项目|工作|整理)", focus):
         stance = "engage_curious"
-        basis.append("有维持中的兴趣：" + "、".join(i.get("object_id") or "" for i in interests[:2]))
+        position = f"可以接着聊「{names[0]}」相关的事，我有兴趣。"
+        basis = ["有维持中的兴趣：" + names[0]]
+        needs = ["interests", "affect_words"]
+
     else:
         stance = "engage_neutral"
-        basis.append("没有明显偏好，按当前话题如实回应")
+        position = "没有既定立场，先听清楚再回应。"
+        basis = ["没有相关兴趣或边界记录"]
+        needs = ["affect_words"]
 
-    if boundaries:
-        basis.append("有生效边界：" + "；".join((b.get("claim") or "")[:40]
-                                               for b in boundaries[:2]))
-    if affect.get("uncertainty", 0) >= 0.6:
-        basis.append("当前不确定感较高，表达上保守一点")
-    if interests:
-        facts.append("interests")
-    if running:
-        facts.append("projects")
-    facts.append("affect_words" if act in ("chat", "question") else "affect_brief")
+    if boundaries and act != "hypothetical":
+        basis.append("边界：" + (boundaries[0].get("claim") or "")[:40])
+    if unc >= 0.6:
+        basis.append("当前不确定感较高")
 
-    return {"stance": stance, "basis": "；".join(basis),
-            "needs": facts, "confidence": 0.6 if act in ("chat", "question") else 0.8}
+    return {"stance": stance, "position": position,
+            "basis": "；".join(basis) or "当前没有更多依据",
+            "needs": needs, "uncertainty": round(unc, 2),
+            "confidence": 0.75 if act in ("chat", "question") else 0.85}
