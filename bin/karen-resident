@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 常驻本地居民：只管理本项目启动的 8890 进程。
-# 用法：karen-resident {start|stop|status|resume|logs}
+# 用法：karen-resident {start|stop|restart|recover|status|resume|logs|snapshot|rollback}
 set -euo pipefail
 
 ROOT="/home/sadism/Documents/Codex/karen"
@@ -9,6 +9,9 @@ PORT="${KAREN_RESIDENT_PORT:-8890}"
 PIDFILE="$HOME_DIR/run/web.pid"
 LOG="$HOME_DIR/logs/web.log"
 PY="${PYTHON:-python3}"
+# 代码目录：默认当前仓库；若实例里切换过发布快照，则用快照（个人史仍在 HOME_DIR）
+CODE_DIR="$ROOT"
+[[ -d "$HOME_DIR/current/src" ]] && CODE_DIR="$HOME_DIR/current"
 
 mkdir -p "$HOME_DIR/run" "$HOME_DIR/logs"
 
@@ -17,56 +20,113 @@ alive() {
   local pid; pid="$(cat "$PIDFILE" 2>/dev/null || true)"
   [[ -n "$pid" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
-  # 只认自己的进程：命令行必须同时含 karen.web、本端口、本实例目录
   tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "karen.web" || return 1
   tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "--port $PORT" || return 1
   tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "--state $HOME_DIR" || return 1
   return 0
 }
 
+backup_state() {
+  local ts dest
+  ts="$(date +%Y%m%d-%H%M%S)"
+  dest="$HOME_DIR/backups/$ts"
+  mkdir -p "$dest"
+  for db in karen.db spend.db; do
+    [[ -f "$HOME_DIR/$db" ]] || continue
+    "$PY" - "$HOME_DIR/$db" "$dest/$db" <<'PY'
+import sqlite3, sys
+src, dst = sys.argv[1], sys.argv[2]
+s = sqlite3.connect(src); d = sqlite3.connect(dst)
+s.backup(d); d.close(); s.close()
+PY
+  done
+  echo "$dest"
+}
+
+do_start() {
+  if alive; then echo "已在运行 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"; return 0; fi
+  cd "$CODE_DIR"
+  KAREN_HOME="$HOME_DIR" KAREN_SPEND_DB="$HOME_DIR/spend.db" \
+    PYTHONPATH="$CODE_DIR/src" nohup "$PY" -m karen.web --state "$HOME_DIR" --local \
+    --no-browser --port "$PORT" >> "$LOG" 2>&1 &
+  echo $! > "$PIDFILE"
+  local ready=0
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/state" >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  if [[ "$ready" = 1 ]] && alive; then
+    echo "已就绪 code=$CODE_DIR pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"
+  else
+    echo "启动失败或未就绪（30s 内 /api/state 不可用），日志：$LOG"; tail -20 "$LOG"; return 1
+  fi
+}
+
+do_stop() {
+  if ! alive; then echo "没有在运行"; rm -f "$PIDFILE"; return 0; fi
+  local pid; pid="$(cat "$PIDFILE")"; kill "$pid"
+  for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$pid" 2>/dev/null; then echo "仍在退出中：$pid"; return 1; fi
+  rm -f "$PIDFILE"; echo "已停止 $pid"
+}
+
 case "${1:-status}" in
-  start)
-    if alive; then echo "已在运行 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"; exit 0; fi
-    cd "$ROOT"
-    KAREN_HOME="$HOME_DIR" KAREN_SPEND_DB="$HOME_DIR/spend.db" \
-      PYTHONPATH=src nohup "$PY" -m karen.web --state "$HOME_DIR" --local \
-      --no-browser --port "$PORT" >> "$LOG" 2>&1 &
-    echo $! > "$PIDFILE"
-    # 以 /api/state 实际可读为 ready，而不是"进程还在"就算就绪
-    ready=0
-    for _ in $(seq 1 30); do
-      if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/state" >/dev/null 2>&1; then ready=1; break; fi
-      sleep 1
-    done
-    if [[ "$ready" = 1 ]] && alive; then
-      echo "已就绪 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"
-    else
-      echo "启动失败或未就绪（30s 内 /api/state 不可用），日志：$LOG"; tail -20 "$LOG"; exit 1
-    fi
-    ;;
-  stop)
-    if ! alive; then echo "没有在运行"; rm -f "$PIDFILE"; exit 0; fi
-    pid="$(cat "$PIDFILE")"; kill "$pid"
-    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-    if kill -0 "$pid" 2>/dev/null; then echo "仍在退出中：$pid"; exit 1; fi
-    rm -f "$PIDFILE"; echo "已停止 $pid"
+  start) do_start ;;
+  stop) do_stop ;;
+  restart|recover)
+    # 模型临时故障：restart 重新拉起本地生成/Laya 子进程；个人史不动。
+    do_stop || true
+    do_start
     ;;
   status)
     if alive; then
-      echo "运行中 pid=$(cat "$PIDFILE") 实例=$HOME_DIR 端口=$PORT"
-      curl -s "http://127.0.0.1:$PORT/api/state" | python3 -c \
+      echo "运行中 pid=$(cat "$PIDFILE") 实例=$HOME_DIR 代码=$CODE_DIR 端口=$PORT"
+      curl -s "http://127.0.0.1:$PORT/api/state" | "$PY" -c \
         "import json,sys; s=json.load(sys.stdin); print('local=%s cloud=%s/%s paused=%s activity=%s' % (s['mode']['local'], s['budget']['attempts'], s['budget']['cap'], s['paused'], s['activity_on']))" 2>/dev/null || true
     else
-      echo "未运行；实例=$HOME_DIR"
+      echo "未运行；实例=$HOME_DIR 代码=$CODE_DIR"
     fi
     ;;
-  resume)
-    "$0" start
+  resume) do_start ;;
+  logs) tail -n "${2:-40}" "$LOG" ;;
+  snapshot)
+    NAME="$(date +%Y%m%d-%H%M%S)-$(git -C "$ROOT" rev-parse --short HEAD)"
+    DEST="$HOME_DIR/releases/$NAME"
+    mkdir -p "$DEST"
+    git -C "$ROOT" archive HEAD | tar -x -C "$DEST"
+    echo "快照：$DEST（代码+VERSION，不含个人史/数据库）"
     ;;
-  logs)
-    tail -n "${2:-40}" "$LOG"
+  rollback)
+    NAME="${2:-}"
+    SNAP="$HOME_DIR/releases/$NAME"
+    if [[ -z "$NAME" || ! -d "$SNAP/src" ]]; then
+      echo "用法：$0 rollback <snapshot>；现有："; ls "$HOME_DIR/releases" 2>/dev/null || echo "（没有快照，先运行 $0 snapshot）"; exit 2
+    fi
+    BK="$(backup_state)"
+    echo "回退前一致性备份：$BK"
+    TMP="$(mktemp -d)"
+    cp "$BK"/karen.db "$TMP/karen.db" 2>/dev/null || true
+    cp "$BK"/spend.db "$TMP/spend.db" 2>/dev/null || true
+    KAREN_HOME="$TMP" KAREN_SPEND_DB="$TMP/spend.db" PYTHONPATH="$SNAP/src" \
+      "$PY" -m karen.web --state "$TMP" --local --no-browser --port 8891 >>"$LOG" 2>&1 &
+    TPID=$!
+    ok=0
+    for _ in $(seq 1 20); do
+      if curl -fsS --max-time 2 "http://127.0.0.1:8891/api/state" >/dev/null 2>&1; then ok=1; break; fi
+      kill -0 "$TPID" 2>/dev/null || break
+      sleep 1
+    done
+    kill "$TPID" 2>/dev/null || true; wait "$TPID" 2>/dev/null || true
+    if [[ "$ok" != 1 ]]; then
+      echo "拒绝回退：快照 $NAME 无法在数据库副本上启动（可能 schema 不兼容）。真实实例未改动。"
+      rm -rf "$TMP"; exit 3
+    fi
+    ln -sfn "$SNAP" "$HOME_DIR/current"
+    rm -rf "$TMP"
+    echo "已把代码切换到快照 $NAME（实例目录不变）。执行 $0 restart 生效；个人史未替换。"
     ;;
   *)
-    echo "用法：$0 {start|stop|status|resume|logs}"; exit 2
+    echo "用法：$0 {start|stop|restart|recover|status|resume|logs|snapshot|rollback}"
+    exit 2
     ;;
 esac

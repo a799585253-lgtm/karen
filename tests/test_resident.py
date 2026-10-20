@@ -329,11 +329,52 @@ def t_receipt_not_overturned():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_affect_changes_choice():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        rt.workspace.execute("write", "notes/a.md", {"content": "第一行够长。\n"})
+        interests.adopt(rt.store, "资料索引", weight=0.8, origin="seed")
+        cands = [{"title": "整理资料索引", "why": "有材料",
+                  "plan": {"capability": "index", "args": {"root": "."}}}]
+
+        def probs(state, q, **kw):
+            return {"ok": True, "choice": "整理资料索引",
+                    "probabilities": {"整理资料索引": 0.5, "wait": 0.5}}
+
+        # 低警觉（可控高、不确定低）
+        rt.store.conn.execute(
+            "INSERT INTO affect(at,valence,arousal,control,uncertainty,relation,basis)"
+            " VALUES(?,?,?,?,?,?,?)", (1.0, 0.2, 0.1, 0.8, 0.2, 0.6, "{}"))
+        low = LocalChat(rt, FakeGen(), FakeLaya({"整理资料索引": 0.5, "wait": 0.5}), None)
+        r1 = low.choose(cands)
+        # 高警觉（可控低、不确定高），同一候选与材料
+        rt.store.conn.execute(
+            "INSERT INTO affect(at,valence,arousal,control,uncertainty,relation,basis)"
+            " VALUES(?,?,?,?,?,?,?)", (2.0, 0.1, 0.2, 0.2, 0.8, 0.6, "{}"))
+        high = LocalChat(rt, FakeGen(), FakeLaya({"整理资料索引": 0.5, "wait": 0.5}), None)
+        r2 = high.choose(cands)
+        check("R32 状态改变门槛且不封锁",
+              r1["threshold"] < r2["threshold"] and r1["threshold"] >= 0.42
+              and r2["threshold"] <= 0.52,
+              f"{r1['threshold']}→{r2['threshold']}")
+        check("R33 同一候选在低警觉下可做、高警觉下等待",
+              r1["chosen"] is not None and r2["chosen"] is None,
+              f"{bool(r1['chosen'])}/{bool(r2['chosen'])}")
+        check("R34 影响来源与未用维度如实记录",
+              "affect_control" in r1["factors_used"]
+              and "valence" in r1["factors_unused"],
+              f"{r1['factors_used']}")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
+    t_affect_changes_choice()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)

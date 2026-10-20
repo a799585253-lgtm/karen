@@ -432,16 +432,24 @@ class LocalChat:
                            "cost": round(cost, 3),
                            "score": round(score, 3), "cand": c})
         scored.sort(key=lambda s: -s["score"])
+        aff = resident.snapshot(self.rt.store, self.projects)["affect"]
+        control, unc = float(aff["control"]), float(aff["uncertainty"])
+        caution = max(0.0, min(1.0, 0.5 * (1 - control) + 0.5 * unc))
+        for s in scored:
+            if s["method"] <= 0:                 # 没有现成方法=探索；高不确定时更保守
+                s["score"] = round(max(0.0, s["score"] - 0.08 * caution), 3)
+        scored.sort(key=lambda s: -s["score"])
         best = scored[0]
+        threshold = 0.42 + 0.10 * caution     # 门槛 0.42–0.52，有界，不因情绪封锁基本活动
         wait_p = float(probs.get("wait", 0.0))
         used = ["laya_choice", "interests", "materials", "commitments",
-                "methods", "project_outcomes"]
-        unused = ["valence", "arousal", "control", "uncertainty", "relation"]  # 只进表达，不进排序
-        if best["score"] < 0.42:
+                "methods", "project_outcomes", "affect_control", "affect_uncertainty"]
+        unused = ["valence", "arousal", "relation"]  # 只进表达，不进排序
+        if best["score"] < threshold:
             chosen = None
-            reason = (f"证据不足：最高分 {best['score']:.2f}"
-                      f"（Laya {best['laya_p']:.2f}，兴趣 {best['interest']:.2f}，"
-                      f"可行 {best['feasible']:.2f}，承诺 {best['commitment']:.2f}），先等")
+            reason = (f"证据不足：最高分 {best['score']:.2f} < 门槛 {threshold:.2f}"
+                      f"（可控 {control:.2f}，不确定 {unc:.2f}；Laya {best['laya_p']:.2f}，"
+                      f"兴趣 {best['interest']:.2f}，可行 {best['feasible']:.2f}），先等")
         else:
             chosen = best["cand"]
             reason = (f"内核选择：{best['title']}（score {best['score']:.2f}；"
@@ -456,11 +464,13 @@ class LocalChat:
                               "scores": [{k: s[k] for k in ("title", "capability", "laya_p",
                                                              "interest", "feasible", "commitment",
                                                              "method", "outcome", "score")} for s in scored],
-                              "factors_used": used, "factors_unused": unused,
+                              "factors_used": used, "factors_unused": unused, "caution": round(caution, 3),
+                              "threshold": round(threshold, 3),
                               "basis": reason, "state": state[:160]},
                              episode="life")
         return {"chosen": chosen, "reason": reason, "signal": signal,
-                "factors_used": used, "factors_unused": unused,
+                "factors_used": used, "factors_unused": unused, "caution": round(caution, 3),
+                              "threshold": round(threshold, 3),
                 "scores": [{k: s[k] for k in ("title", "capability", "laya_p", "interest",
                                                "feasible", "commitment", "method", "outcome", "score")}
                            for s in scored]}
