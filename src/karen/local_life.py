@@ -252,7 +252,7 @@ class LocalChat:
         elif d["act"] == "evaluation_actual":
             parts.append("这句是用户此刻的真实评价；回应这条评价本身。")
         parts.append("用一两句自然回答，可以有自己的看法；不要反问对方想聊什么，"
-                     "不要每轮汇报记录或状态。")
+                     "不要每轮汇报记录或状态；不要编具体时间或日程。")
         return "\n\n".join(parts)
 
     # ------------------------------------------------------------ intent
@@ -302,7 +302,12 @@ class LocalChat:
             u["discourse"] = d["act"]
         u["polarity"] = d["polarity"]
         u["need"] = d["need"] or (u.get("need") if u.get("need") in ("chat", "help") else "none")
-        u["focus"] = (u.get("focus") or "").strip()
+        foc = (u.get("focus") or "").strip()
+        if not foc:
+            und = (u.get("understanding") or "").strip()
+            bad = (not und) or und.startswith("{") or '"intent"' in und
+            foc = (text if bad else und)[:60]
+        u["focus"] = foc
         return u
 
     # ------------------------------------------------------------ work (local)
@@ -475,10 +480,14 @@ class LocalChat:
         bounds = [dict(r) for r in self.rt.store.conn.execute(
             "SELECT claim, object_id FROM boundaries WHERE status='active'"
             " ORDER BY id DESC LIMIT 3")]
+        commits = [dict(r) for r in self.rt.store.conn.execute(
+            "SELECT text, due_at FROM commitments WHERE status='open'"
+            " ORDER BY id DESC LIMIT 3")]
         j = talk_judge.judge(self.rt.store, self.projects, u,
                              affect=snap["affect"], interests=snap["interests"],
                              boundaries=bounds, running=running,
                              failures=snap.get("blocked") or [],
+                             commitments=commits,
                              recent=payload.recent_turns(self.rt.store, 6))
         if u["intent"] in ("chat", "question"):
             decision = f"{j['stance']}：{j['basis']}"
@@ -563,7 +572,9 @@ class LocalChat:
                               "decision": decision,
                               "receipt": (work or {}).get("check")}, episode="talk")
         return {"reply": reply, "intent": u["intent"], "decision": decision,
-                "work": work, "seconds": r["seconds"], "local": True}
+                "work": work, "seconds": r["seconds"], "local": True,
+                "u": {"discourse": u.get("discourse"), "focus": u.get("focus"),
+                      "need": u.get("need")}}
 
     # ------------------------------------------------------------ choose
     def _state_text(self) -> str:

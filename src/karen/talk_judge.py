@@ -15,11 +15,19 @@ def _interest_name(i: dict) -> str:
 def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
           boundaries: list[dict], running: list[dict],
           failures: list[dict] | None = None,
+          commitments: list[dict] | None = None,
           recent: list[dict] | None = None) -> dict:
     act = (u.get("discourse") or "chat").strip()
     need = (u.get("need") or "none").strip()
     focus = (u.get("focus") or "").strip()
     failures = failures or []
+    recent = recent or []
+    # 追问句本身没有话题，沿用最近一条助手发言作为当前话题
+    if re.match(r"^(为什么|怎么|那|然后|继续|回到|还有|所以)", focus):
+        for t in reversed(recent):
+            if t.get("role") == "assistant" and (t.get("text") or "").strip():
+                focus = t["text"].strip()[:60]
+                break
     names = [n for n in (_interest_name(i) for i in interests[:2]) if n]
     unc = float(affect.get("uncertainty", 0.3))
 
@@ -57,14 +65,23 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         needs = ["affect_words", "records"]
 
     elif need == "chat":
-        stance = "stay_and_chat"
-        if running:
-            position = f"现在手上还有「{running[0]['title']}」，但不急的话我可以先陪你聊。"
+        commitments = commitments or []
+        if commitments:
+            stance = "negotiate_time"
+            position = (f"我还答应着「{commitments[0].get('text','')[:30]}」，"
+                        "可以先聊一会儿，但这件事不能一直往后拖。")
+            basis = ["有未完成承诺：" + (commitments[0].get("text") or "")[:30]]
+            needs = ["projects", "records", "affect_words"]
+        elif running:
+            stance = "brief_chat"
+            position = f"手上还有「{running[0]['title']}」，可以先陪你聊一小会儿，之后我再接着做。"
             basis = [f"有进行中的项目：{running[0]['title']}"]
+            needs = ["projects", "affect_words"]
         else:
+            stance = "stay_and_chat"
             position = "现在没有必须马上做的事，可以陪你聊一会儿。"
             basis = ["当前没有进行中的项目"]
-        needs = ["affect_words", "projects"]
+            needs = ["projects", "affect_words"]
 
     elif re.search(r"(名字|叫什么|称呼)", focus):
         stance = "hold_name"

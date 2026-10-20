@@ -457,7 +457,7 @@ def t_talk_judge():
                               affect=aff, interests=[], boundaries=[],
                               running=[{"title": "检索页"}])
         check("R48 只想聊→陪着聊且提到在手项目",
-              j2["stance"] == "stay_and_chat" and "检索页" in j2["basis"], j2["basis"][:50])
+              j2["stance"] == "brief_chat" and "检索页" in j2["basis"], j2["basis"][:50])
         j3 = talk_judge.judge(rt.store, None,
                               {"discourse": "chat", "focus": "名字", "need": "none"},
                               affect={**aff, "uncertainty": 0.8}, interests=[],
@@ -476,12 +476,94 @@ def t_talk_judge():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+class SeqGen:
+    """第一次调用返回理解 JSON，之后返回普通措辞；用于端到端链路测试。"""
+
+    def __init__(self, payload: dict):
+        self.payload = json.dumps(payload, ensure_ascii=False)
+        self.calls = 0
+        self.inputs = []
+
+    def generate(self, system, user, **kw):
+        self.inputs.append(user)
+        self.calls += 1
+        if self.calls == 1:
+            return {"text": self.payload, "seconds": 0.0}
+        return {"text": "好。", "seconds": 0.0}
+
+
+def t_understand_end_to_end():
+    d, rt = fresh()
+    try:
+        from karen import talk_judge
+        from karen.local_life import LocalChat
+        g = SeqGen({"intent": "chat", "discourse": "question",
+                    "focus": "名字满意", "need": "none", "understanding": "问名字"})
+        chat = LocalChat(rt, g, None, None)
+        u = chat.understand("你对这个名字满意吗？")
+        check("R51 解析链保留 discourse/focus",
+              u["discourse"] == "question" and u["focus"] == "名字满意",
+              f"{u['discourse']}/{u['focus']}")
+        g2 = SeqGen({"intent": "chat", "discourse": "question",
+                     "focus": "名字满意", "need": "none"})
+        chat2 = LocalChat(rt, g2, None, None)
+        chat2.say("你对这个名字满意吗？")
+        p = g2.inputs[-1]
+        check("R52 立场进入表达上下文", "本轮方式：hold_name" in p and "暂时没想改" in p,
+              p[:60])
+        g3 = SeqGen({"intent": "chat", "discourse": ["bad"],
+                     "focus": {"x": 1}, "need": 7})
+        chat3 = LocalChat(rt, g3, None, None)
+        u3 = chat3.understand("随便说说")
+        check("R53 错类型不崩溃且取默认",
+              u3["valid"] and u3["focus"] == "随便说说" and u3["need"] == "none",
+              f"{u3['focus']}/{u3['need']}")
+        g4 = SeqGen({"intent": "chat", "discourse": "question", "understanding": "问名字"})
+        chat4 = LocalChat(rt, g4, None, None)
+        u4 = chat4.understand("你对这个名字满意吗？")
+        check("R56 focus 缺失时用理解摘要兜底", u4["focus"] == "问名字", u4["focus"])
+        j5 = talk_judge.judge(rt.store, None,
+                              {"discourse": "question", "focus": "为什么这么觉得？",
+                               "need": "none"},
+                              affect={"valence": 0, "arousal": .1, "control": .6,
+                                      "uncertainty": .3, "relation": .5},
+                              interests=[], boundaries=[], running=[],
+                              recent=[{"role": "assistant", "text": "这个名字我暂时没想改。"}])
+        check("R57 追问沿用上一话题", j5["stance"] == "hold_name", j5["stance"])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_participation_varies():
+    d, rt = fresh()
+    try:
+        from karen import talk_judge
+        aff = {"valence": 0.0, "arousal": 0.1, "control": 0.6,
+               "uncertainty": 0.3, "relation": 0.5}
+        base = {"discourse": "chat", "focus": "陪聊", "need": "chat"}
+        j1 = talk_judge.judge(rt.store, None, base, affect=aff, interests=[],
+                              boundaries=[], running=[], commitments=[])
+        j2 = talk_judge.judge(rt.store, None, base, affect=aff, interests=[],
+                              boundaries=[], running=[{"title": "检索页"}],
+                              commitments=[])
+        j3 = talk_judge.judge(rt.store, None, base, affect=aff, interests=[],
+                              boundaries=[], running=[{"title": "检索页"}],
+                              commitments=[{"text": "周五前交索引"}])
+        check("R54 真实安排改变参与方式",
+              j1["stance"] == "stay_and_chat" and j2["stance"] == "brief_chat"
+              and j3["stance"] == "negotiate_time",
+              f"{j1['stance']}/{j2['stance']}/{j3['stance']}")
+        check("R55 承诺进入立场文本", "周五前交索引" in j3["position"], j3["position"][:40])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
-    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire(); t_discourse_side_effects(); t_talk_judge()
+    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire(); t_discourse_side_effects(); t_talk_judge(); t_understand_end_to_end(); t_participation_varies()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)

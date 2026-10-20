@@ -20,6 +20,12 @@ from . import claims, metering, will
 from .core import new_id
 
 INTENTS = ("chat", "work", "correct", "revoke", "question")
+DISCOURSES = ("chat", "question", "hypothetical", "quotation",
+              "evaluation", "request")
+
+
+def _str(v, n: int) -> str:
+    return v.strip()[:n] if isinstance(v, str) else ""
 
 TEMP_HINTS = ("今天", "这次", "这回", "暂时", "先别", "一会儿")
 
@@ -41,13 +47,18 @@ def _parse(text: str) -> dict:
         return {"valid": False, "reason": f"JSON 错误: {e.msg}"}
     if not isinstance(obj, dict) or obj.get("intent") not in INTENTS:
         return {"valid": False, "reason": "intent 不合法"}
+    disc = obj.get("discourse")
+    need = obj.get("need")
     return {"valid": True, "intent": obj["intent"],
-            "target": (obj.get("target") or "").strip() or None,
-            "action": (obj.get("action") or "").strip() or None,
-            "content": (obj.get("content") or "").strip(),
-            "claim": (obj.get("claim") or "").strip(),
+            "target": _str(obj.get("target"), 200) or None,
+            "action": _str(obj.get("action"), 80) or None,
+            "content": _str(obj.get("content"), 300),
+            "claim": _str(obj.get("claim"), 300),
             "temporary": bool(obj.get("temporary")),
-            "understanding": (obj.get("understanding") or "").strip()[:300]}
+            "discourse": disc if disc in DISCOURSES else None,
+            "focus": _str(obj.get("focus"), 80),
+            "need": need if need in ("chat", "help", "none") else "none",
+            "understanding": _str(obj.get("understanding"), 300)}
 
 
 NLU_PROMPT = """把用户这句话拆成一个意图，不要执行，不要回答内容。
