@@ -828,7 +828,10 @@ async function refresh(){
     const dg=$('#dig');
     if(dg){dg.textContent=s.state_digest||'（还没有内部状态记录）';}
     const pj=$('#proj');
-    if(pj){pj.innerHTML='';
+    if(pj){const openSet=window.__openArt||(window.__openArt=new Set());
+      pj.querySelectorAll('details[data-art]').forEach(d=>{
+        if(d.open)openSet.add(d.dataset.art);else openSet.delete(d.dataset.art);});
+      pj.innerHTML='';
       const rows=(s.projects||[]).slice().reverse();
       (rows.length?rows:[{title:'还没有项目',status:'—',stage:''}]).forEach(p=>{
         const li=document.createElement('li');
@@ -837,6 +840,10 @@ async function refresh(){
         li.style.padding='3px 0';li.style.borderBottom='1px solid #f1efe9';
         if(p.artifact){
           const d=document.createElement('details');d.style.margin='2px 0 6px';
+          d.dataset.art=p.artifact;
+          if(window.__openArt&&window.__openArt.has(p.artifact))d.open=true;
+          d.addEventListener('toggle',()=>{const s=window.__openArt||(window.__openArt=new Set());
+            if(d.open)s.add(p.artifact);else s.delete(p.artifact);});
           const s=document.createElement('summary');s.textContent='工件 '+p.artifact;
           s.style.fontSize='12px';d.appendChild(s);
           const pre=document.createElement('pre');
@@ -942,22 +949,35 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8") or "{}")
 
     # -------------------------------------------------------- routes
+    def artifact(self, rel: str) -> tuple[bytes, str]:
+        """只返回已登记项目工件；走 public_text 的私密/符号链接/大小边界。"""
+        hub = self.server.hub
+        rel = (rel or "").strip()
+        registered = {p.get("artifact") for p in hub.projects.list() if p.get("artifact")}
+        if rel not in registered:
+            raise PermissionError("不是已登记的项目工件")
+        if not rel.startswith("notes/") or not rel.endswith((".html", ".md")):
+            raise PermissionError("不支持的工件类型")
+        try:
+            text = hub.rt.workspace.public_text(rel, max_bytes=512 * 1024)
+        except Exception as e:                       # noqa: BLE001
+            raise PermissionError(f"不可公开读取：{type(e).__name__}") from e
+        ctype = ("text/html; charset=utf-8" if rel.endswith(".html")
+                 else "text/markdown; charset=utf-8")
+        return text.encode("utf-8"), ctype
+
     def _artifact(self) -> None:
         """只服务本项目生成的 notes/{index,dedupe,search}-* 工件，隔离执行。"""
         from urllib.parse import parse_qs, urlparse
         q = parse_qs(urlparse(self.path).query)
         rel = (q.get("path") or [""])[0]
         dl = (q.get("download") or [""])[0] == "1"
-        ok = (rel.startswith("notes/") and rel.endswith((".html", ".md"))
-              and os.path.basename(rel).startswith(("index-", "dedupe-", "search-")))
-        if not ok:
-            return self._json({"error": "unsupported artifact"}, 403)
         try:
-            full = self.server.hub.rt.workspace._resolve(rel)
-            data = open(full, "rb").read()
-        except Exception as e:                       # noqa: BLE001
+            data, ctype = self.artifact(rel)
+        except PermissionError as e:
+            return self._json({"error": str(e)}, 403)
+        except FileNotFoundError as e:
             return self._json({"error": f"{type(e).__name__}: {e}"}, 404)
-        ctype = "text/html; charset=utf-8" if rel.endswith(".html") else "text/markdown; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))

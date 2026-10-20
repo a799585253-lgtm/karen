@@ -304,9 +304,21 @@ class LocalChat:
             "批评时说明你会怎么改，不要辩解；没有记录的事就说没有记录。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
+        if u["intent"] == "work":
+            ok = bool((work or {}).get("ok"))
+            check = (work or {}).get("check")
+            head = (("已完成：" if ok else "未完成：") + check) if check else ("未执行：" + decision)
+            if ok:
+                soft = re.sub(r"\d+(?:\.\d+)?", "", reply).strip()
+                if re.search(r"(完成|失败|没|未|取消|做不到)", soft):
+                    soft = ""          # 状态词只由程序回执说
+                reply = head + (("\n" + soft) if soft else "")
+            else:
+                reply = head            # 未完成时不保留模型措辞，避免把失败说成成功
         self.rt.store.append("assistant_message", "karen", "self_report",
                              {"text": reply, "intent": u["intent"],
-                              "decision": decision}, episode="talk")
+                              "decision": decision,
+                              "receipt": (work or {}).get("check")}, episode="talk")
         return {"reply": reply, "intent": u["intent"], "decision": decision,
                 "work": work, "seconds": r["seconds"], "local": True}
 
@@ -362,7 +374,7 @@ class LocalChat:
         has_material = bool(scan["files"])
         try:
             commits = [r["text"] for r in self.rt.store.conn.execute(
-                "SELECT text FROM commitments WHERE status='active'").fetchall()]
+                "SELECT text FROM commitments WHERE status='open'").fetchall()]
         except Exception:                            # noqa: BLE001
             commits = []
         methods = {}
@@ -378,12 +390,12 @@ class LocalChat:
                 methods = {}
         outcomes = {}
         if self.projects:
-            for p in self.projects.list():
+            for p in sorted(self.projects.list(), key=lambda x: x.get("created_at") or 0):
                 cap = (p.get("plan") or {}).get("capability")
                 if not cap:
                     continue
-                outcomes[cap] = 1.0 if p.get("status") == "done" else (
-                    -1.0 if p.get("status") == "blocked" else 0.0)
+                outcomes[cap] = (1.0 if p.get("status") == "done" else
+                                 (-1.0 if p.get("status") == "blocked" else 0.0))
 
         def capability(c):
             return ((c.get("plan") or {}).get("capability")
@@ -409,13 +421,15 @@ class LocalChat:
             commit = 1.0 if any(any(w in text for w in (t.lower()[:6],)) for t in commits) else 0.0
             method = 1.0 if cap in methods else 0.0
             outcome = outcomes.get(cap, 0.0)
+            cost = min(0.06, 0.02 * max(0, len(commits) - 2))   # 有界机会成本
             score = (0.30 * laya_p + 0.26 * match + 0.18 * feasible
-                     + 0.10 * commit + 0.08 * method + 0.08 * outcome)
+                     + 0.10 * commit + 0.08 * method + 0.08 * outcome - cost)
             if feasible <= 0:
                 score = min(score, 0.30)             # 没材料不能靠 Laya 高分开工
             scored.append({"title": c["title"], "capability": cap, "laya_p": round(laya_p, 3),
                            "interest": round(match, 2), "feasible": feasible,
                            "commitment": commit, "method": method, "outcome": outcome,
+                           "cost": round(cost, 3),
                            "score": round(score, 3), "cand": c})
         scored.sort(key=lambda s: -s["score"])
         best = scored[0]

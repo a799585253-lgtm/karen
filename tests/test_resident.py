@@ -270,11 +270,70 @@ def t_simple_chat_executes():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_artifact_isolation():
+    import types
+    from karen import project as pm, wiki as wm
+    from karen.web import Handler
+    d, rt = fresh()
+    try:
+        ps = pm.Projects(rt, wm.Wiki(os.path.join(d, "wiki")))
+        rt.workspace.execute("write", "notes/search-ok.html", {"content": "PUBLIC_OK"})
+        rt.workspace.execute("write", "notes/private/search-secret.html",
+                             {"content": "SYNTHETIC_PRIVATE_SENTINEL"})
+        os.symlink("../private/search-secret.html", os.path.join(rt.workspace.root,
+                                                                 "notes/search-link.html"))
+        ps.create("公开", "t", [], origin="self", artifact="notes/search-ok.html")
+        ps.create("私密", "t", [], origin="self", artifact="notes/private/search-secret.html")
+        ps.create("链接", "t", [], origin="self", artifact="notes/search-link.html")
+        h = object.__new__(Handler)
+        h.server = types.SimpleNamespace(hub=types.SimpleNamespace(projects=ps, rt=rt))
+
+        def get(rel):
+            try:
+                data, _ = Handler.artifact(h, rel)
+                return data.decode()
+            except PermissionError:
+                return "DENIED"
+            except Exception as e:                   # noqa: BLE001
+                return f"ERR:{type(e).__name__}"
+
+        check("R26 已登记公开工件可读", get("notes/search-ok.html") == "PUBLIC_OK", get("notes/search-ok.html"))
+        check("R27 私密子树被拒", get("notes/private/search-secret.html") == "DENIED",
+              get("notes/private/search-secret.html"))
+        check("R28 指向私密的链接被拒", get("notes/search-link.html") == "DENIED",
+              get("notes/search-link.html"))
+        check("R29 未登记路径被拒", get("notes/search-unknown.html") == "DENIED",
+              get("notes/search-unknown.html"))
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+class LyingGen(FakeGen):
+    def generate(self, system, user, **kw):
+        return {"text": "已经全部完成，结果是 999。", "seconds": 0.0}
+
+
+def t_receipt_not_overturned():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        chat = LocalChat(rt, LyingGen(), None, None)
+        r = chat.say("12*3+4 等于多少")
+        check("R30 撒谎的模型不能改写回执",
+              "已完成：12*3+4 = 40.0" in r["reply"] and "999" not in r["reply"],
+              r["reply"][:60])
+        bad = chat.say("给不存在的目录建索引 notes/nope")
+        check("R31 失败不会被说成完成", bad["reply"].startswith("未完成") or "未执行" in bad["reply"],
+              bad["reply"][:50])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
-    t_simple_chat_executes()
+    t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)

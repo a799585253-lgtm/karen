@@ -180,14 +180,15 @@ class Projects:
                         source=f"project/{pid}", version=str(ver), confidence="fact",
                         visibility="shared", tags=f"method {cap}")
                     now = time.time()
+                    from . import selfstate as _ss
+                    nid = self.rt.store.append(
+                        "notice", "karen", "self_report",
+                        {"kind": "project_done", "project": pid, "artifact": art,
+                         "text": f"项目完成：{p['title']}"}, episode="life")
+                    # 复用有依据的评价更新：一次真实完成=一条证据，不用版本号涨分
+                    _ss.record_cluster(self.rt.store, f"capability:{cap}", "competence",
+                                       [nid], feedback=1.0, rho=1.0, attribution=1.0)
                     with self.rt.store.tx() as c:
-                        c.execute(
-                            "INSERT INTO evaluations(object_id,dim,value,uncertainty,version,updated_at)"
-                            " VALUES(?,?,?,?,?,?) ON CONFLICT(object_id,dim) DO UPDATE SET"
-                            " value=excluded.value, uncertainty=excluded.uncertainty,"
-                            " version=excluded.version, updated_at=excluded.updated_at",
-                            (f"capability:{cap}", "competence",
-                             min(1.0, 0.55 + 0.05 * ver), 0.2, f"proj-v{ver}", now))
                         row = c.execute(
                             "SELECT valence,arousal,control,uncertainty,relation FROM affect"
                             " ORDER BY at DESC LIMIT 1").fetchone()
