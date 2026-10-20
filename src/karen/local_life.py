@@ -332,10 +332,16 @@ class LocalChat:
                     and not re.search(r"(不算|不是).{0,4}我的私人空间", r):
                 return "privacy_owner_reversed"
             for m in re.finditer(r"(必须|应该|有义务)", r):
-                prefix = r[max(0, m.start() - 8):m.start()]
-                tail = r[m.start():m.start() + 16]
-                if re.search(r"(不|没|无|不会|不必|无需|不用)", prefix):
+                prefix = r[max(0, m.start() - 24):m.start()]
+                if re.search(
+                        r"(不用担心|不必担心|别担心|不怕|不会觉得|不觉得|并不觉得|"
+                        r"没觉得|没有觉得|不认为|不是认为|不要求|不需要|不必|无需|"
+                        r"不应该|不该)", prefix) \
+                        or re.search(r"(没有|没|无|不是|并非)\s*$", prefix) \
+                        or (m.group(1) in ("应该", "必须")
+                            and re.search(r"(不|没|未)\s*$", prefix)):
                     continue
+                tail = r[m.start():m.start() + 18]
                 if re.search(r"(分享|给)", tail):
                     return "privacy_obligation"
         if st == "state_report":

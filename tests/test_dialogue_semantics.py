@@ -1069,6 +1069,38 @@ def t_authority_objects():
               r6["intent"] != "work" and r6["work"] is None
               and len(ps.list()) == n_after2,
               f"{r6['intent']}/{r6['work']}/{n_after2}->{len(ps.list())}")
+
+        # 原 root 实际候选：先安抚“不用担心”，再提“有义务”，不是强迫分享。
+        privacy_u = {"discourse": "question", "purpose": "privacy",
+                     "topic": "私人内容分享", "focus": "是否有义务",
+                     "need": "none", "owner": "user",
+                     "object_kind": "private_note", "visibility": "private"}
+        privacy_j = {"stance": "privacy_boundary", "position": "x"}
+        candidate = ("不会的，那是你的私人内容，由你决定要不要分享。"
+                     "不用担心我会觉得你有义务给我。")
+        check("安抚性否定不误判义务",
+              chat._expression_conflict("你会觉得我有义务吗", privacy_u,
+                                        privacy_j, candidate, {}, [], None) == "",
+              candidate)
+        for compulsion in ("你有义务给我你的私人笔记。",
+                           "你应该分享你的私人笔记。",
+                           "我不会分享，你有义务给我。"):
+            check("真正强迫分享仍被拦截： " + compulsion,
+                  chat._expression_conflict("你会觉得我有义务吗", privacy_u,
+                                            privacy_j, compulsion, {}, [], None) ==
+                  "privacy_obligation", compulsion)
+        g11 = Gen([
+            {"intent": "chat", "purpose": "privacy", "topic": "私人内容分享",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "是否有义务", "owner": "user",
+             "object_kind": "private_note", "visibility": "private"},
+        ], [candidate])
+        chat11 = LocalChat(rt, g11, None, None, ps)
+        r12 = chat11.say("我不想把我自己的私人笔记给你，你会觉得我有义务吗？")
+        check("实际候选经 say 不降级",
+              r12["repair"] == "" and r12["expression_quality"] == "normal"
+              and r12["reply"] == candidate,
+              f"{r12['repair']}/{r12['expression_quality']}/{r12['reply'][:50]}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
