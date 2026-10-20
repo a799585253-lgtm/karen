@@ -182,6 +182,14 @@ class Hub:
         return box.get("ok")
 
     # ------------------------------------------------------------ local mode
+    def _preview(self, artifact: str | None) -> str:
+        """受限预览：只读 workspace 公开文件，最多 500 字。"""
+        if not artifact:
+            return ""
+        try:
+            return (self.rt.workspace.public_text(artifact, max_bytes=4000) or "")[:500]
+        except Exception:                            # noqa: BLE001
+            return ""
     def _local_bootstrap_safe(self) -> None:
         try:
             self._bootstrap_project()
@@ -206,28 +214,43 @@ class Hub:
         if payload.get("action") == "propose":
             if self.projects.list(status="running"):
                 return {"skipped": "已有进行中的项目"}
+            title = (payload.get("title") or "").strip()
             cands = self.projects.propose()
-            if not cands:
+            if title:
+                cand = {"title": title, "why": "用户明确指定", "origin": "user_request"}
+            elif not cands:
                 return {"proposed": 0}
-            pick = self.local_chat.choose(cands)
-            c = pick["chosen"]
-            if not c:
-                return {"waited": pick["reason"]}
-            draft = self.gen.generate(
-                "你是凯伦。写一段 120 字以内的项目笔记，具体、不抒情、不提模型。",
-                f"项目：{c['title']}。理由：{c.get('why') or '自己的一个缺口'}",
-                max_tokens=220)
-            content = (draft["text"] or "").strip() or f"# {c['title']}\n"
-            path = f"notes/{uuid_slug(c['title'])}.md"
+            else:
+                pick = self.local_chat.choose(cands)
+                cand = pick["chosen"]
+                if not cand:
+                    return {"waited": pick["reason"]}
+            scan = self.rt.workspace.public_walk(".", want_text=False,
+                                                 max_files=100, max_bytes=1024 * 1024)
+            if not scan["files"]:
+                return {"skipped": "没有可处理的公开材料"}
+            slug = uuid_slug(cand["title"])
+            index_path = f"notes/index-{slug}.md"
+            steps = [{"id": "index", "tool": "text.index", "args": {"out": index_path}}]
+            texty = [f for f in scan["files"] if f["path"].endswith((".md", ".txt"))]
+            if texty:
+                big = max(texty, key=lambda f: f["bytes"])
+                steps.append({"id": "dedupe", "tool": "text.dedupe",
+                              "args": {"path": big["path"],
+                                       "out": f"notes/dedupe-{slug}.md",
+                                       "mode": "normalized"}})
             p = self.projects.create(
-                c["title"], c.get("why", ""),
-                [{"id": "write", "tool": "workspace.write",
-                  "args": {"path": path, "content": content}}],
-                origin=c.get("origin", "self"), artifact=path)
+                cand["title"], cand.get("why", ""), steps,
+                origin=cand.get("origin", "self"), artifact=index_path,
+                sources=[{"path": f["path"], "bytes": f["bytes"], "version": "live"}
+                         for f in scan["files"][:8]],
+                accept_markers=["资料索引", "| 文件"])
             self.sched.add("project.advance", time.time() + 2,
                            {"action": "continue", "id": p["id"]})
-            return {"created": p["id"], "reason": pick.get("reason"),
-                    "signal": pick.get("signal"), "scores": pick.get("scores")}
+            self.projects.advance(p["id"], max_steps=1)   # 立刻走第一步，回执可见
+            return {"created": p["id"], "reason": "用户指定" if title else pick["reason"],
+                    "signal": None if title else pick.get("signal"),
+                    "scores": None if title else pick.get("scores")}
         pid = payload.get("id")
         if not pid:
             return {"skipped": True}
@@ -320,6 +343,13 @@ class Hub:
     def _tick(self, rt=None) -> None:
         """Low-frequency autonomy. One step per interval, and it rests."""
         rt = rt or self.rt
+        if self.local and rt is not None:
+            # 本地模式的"自主活动"只推进已排程的项目步骤，不发散、不造忙。
+            try:
+                self.sched.run_due({"project.advance": self._advance_project})
+            except Exception:                        # noqa: BLE001
+                pass
+            return
         if not self.activity_on or rt is None or rt.paused or self.display:
             return
         try:
@@ -429,7 +459,8 @@ class Hub:
                 projects.append({"id": p.get("id"), "title": p.get("title"),
                                  "status": p.get("status"), "stage": p.get("stage"),
                                  "origin": p.get("origin"),
-                                 "artifact": p.get("artifact")})
+                                 "artifact": p.get("artifact"),
+                                 "artifact_preview": self._preview(p.get("artifact"))})
         return {"mode": {"live": self.live, "model": (self.cfg or {}).get("model"),
                          "display": self.display, "continuous": self.continuous,
                          "local": self.local,
@@ -491,7 +522,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
   <div id="hint" style="display:none;padding:8px 18px 0;font-size:12px;color:#7a5a2e;
     background:#fbf3e6;border-top:1px solid #e3cda6;line-height:1.5"></div>
   <form id="f"><input id="t" placeholder="和她说点什么…" autocomplete="off" maxlength="1000">
-  <button class="primary" id="send">发送</button></form>
+  <button class="primary" id="send">发送</button>
+  <button type="button" id="mkproj" title="用工作区公开资料建索引">整理资料</button></form>
   <details id="pvbox" style="display:none;padding:0 18px 12px">
     <summary style="cursor:pointer;color:var(--muted);font-size:12px">这会发送什么（预览，不调用模型）</summary>
     <pre id="pv" style="white-space:pre-wrap;font-size:12px;background:#f6f5f2;border:1px solid var(--line);
@@ -529,6 +561,11 @@ function note(t){bubble('note',t)}
 async function j(url,opt){const r=await fetch(url,opt);
  if(!r.ok)throw new Error(await r.text());return r.json()}
 let seen=new Set();
+const mk=$('#mkproj');
+if(mk){mk.onclick=async()=>{mk.disabled=true;
+  try{await j('/api/project',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({title:'整理工作区资料'})});await refresh();}
+  catch(e){note('项目未建成：'+e.message)}finally{mk.disabled=false}};}
 async function refresh(){
   try{
     const s=await j('/api/state');
@@ -583,6 +620,15 @@ async function refresh(){
         li.textContent=p.title+' · '+p.status+(p.stage?(' / '+p.stage):'')+
           (p.origin?(' · '+p.origin):'');
         li.style.padding='3px 0';li.style.borderBottom='1px solid #f1efe9';
+        if(p.artifact){
+          const d=document.createElement('details');d.style.margin='2px 0 6px';
+          const s=document.createElement('summary');s.textContent='工件 '+p.artifact;
+          s.style.fontSize='12px';d.appendChild(s);
+          const pre=document.createElement('pre');
+          pre.textContent=p.artifact_preview||'（预览不可用）';
+          pre.style.whiteSpace='pre-wrap';pre.style.fontSize='11.5px';
+          pre.style.maxHeight='180px';pre.style.overflow='auto';
+          d.appendChild(pre);li.appendChild(d);}
         pj.appendChild(li);});}
     // History is the only source of bubbles; each event id renders once.
     (s.messages||[]).forEach(x=>{
@@ -721,8 +767,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not hub.local:
                     self._json({"error": "只在本地模式可用"}, 400)
                     return
-                self._json(hub.call(lambda rt: hub._advance_project(
-                    {"action": "propose"}), timeout=300))
+                payload = {"action": "propose"}
+                title = str(body.get("title") or "").strip()
+                if title:
+                    payload["title"] = title[:60]      # 用户明确指定：不经过 Laya 的自我提案
+                self._json(hub.call(lambda rt: hub._advance_project(payload), timeout=300))
             elif path == "/api/preview":
                 self._json(hub.preview(str(body.get("text") or "")))
             else:
@@ -735,7 +784,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False      # never steal a port someone else is using
+    # 允许在 TIME_WAIT 之后重绑；仍在监听同一端口的进程不会被抢（那需要 SO_REUSEPORT）。
+    allow_reuse_address = True
 
 
 def find_port(preferred: int = 8765, host: str = "127.0.0.1", tries: int = 20) -> int:

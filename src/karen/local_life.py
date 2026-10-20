@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-from . import payload, verify_work, will
+from . import flows, payload, verify_work, will
 from .talk import Talker, _parse
 
 SYSTEM = ("你是凯伦，住在一间小房间里。说话具体、简短，不夸张。"
@@ -78,31 +78,50 @@ class LocalChat:
 
     # ------------------------------------------------------------ work (local)
     def _local_work(self, text: str, target: str | None) -> dict:
+        """按能力路由：索引/去重走登记算子；其余才做抽取式摘要。"""
+        low = (text or "").lower()
+        try:
+            if "索引" in text or "index" in low:
+                out = "notes/index-live.md"
+                res = flows.run_step(self.rt, {"tool": "text.index",
+                                               "args": {"out": out}})
+                tail = "；结果不完整（有跳过/超限）" if res.get("truncated") or res.get("skipped") else ""
+                return {"ok": True, "check": f"索引 {res['files']} 个文件，"
+                                             f"{res['bytes']} 字节{tail}",
+                        "path": out, "verdict": "accept"}
+            if "去重" in text or "dedupe" in low:
+                if not target:
+                    return {"ok": False, "check": "去重需要指定一个文件",
+                            "path": None, "verdict": "accept"}
+                out = "notes/dedupe-live.md"
+                res = flows.run_step(self.rt, {"tool": "text.dedupe",
+                                               "args": {"path": target, "out": out,
+                                                        "mode": "normalized"}})
+                return {"ok": True, "check": f"{res['mode']}：{res['before']} → "
+                                             f"{res['after']}（丢弃 {res['dropped']}）",
+                        "path": out, "verdict": "accept"}
+        except Exception as e:                       # noqa: BLE001
+            return {"ok": False, "check": f"算子拒绝：{type(e).__name__}: {e}",
+                    "path": None, "verdict": "accept"}
+
         material = ""
+        truncated = False
         if target:
-            full = os.path.abspath(os.path.join(self.rt.workspace.root, target))
-            root = os.path.abspath(self.rt.workspace.root)
-            if not full.startswith(root + os.sep) and full != root:
-                return {"ok": False, "check": "目标在 workspace 之外", "path": None,
-                        "verdict": "accept"}
+            try:
+                full = self.rt.workspace._resolve(target)
+            except Exception as e:                   # noqa: BLE001
+                return {"ok": False, "check": f"目标不可读：{type(e).__name__}",
+                        "path": None, "verdict": "accept"}
             if os.path.isdir(full):
-                parts = []
-                for dirpath, dirs, files in os.walk(full):
-                    dirs[:] = [d for d in dirs if not d.startswith(".")]
-                    for fn in sorted(files):
-                        if not fn.endswith((".md", ".txt")):
-                            continue
-                        parts.append(open(os.path.join(dirpath, fn), encoding="utf-8",
-                                          errors="ignore").read())
-                        if len(parts) >= 12:
-                            break
-                    if len(parts) >= 12:
-                        break
-                material = "\n".join(parts)
+                scan = self.rt.workspace.public_walk(target, want_text=True)
+                material = "\n".join(f["text"] for f in scan["files"])
+                truncated = scan["truncated"] or bool(scan["skipped"])
+                if truncated:
+                    material += "\n（注：只读取了部分公开文件）\n"
             else:
                 try:
-                    material = self.rt.workspace.execute("read", target).get("text") or ""
-                except Exception as e:                       # noqa: BLE001
+                    material = self.rt.workspace.public_text(target)
+                except Exception as e:               # noqa: BLE001
                     return {"ok": False, "check": f"读不到材料：{type(e).__name__}",
                             "path": None, "verdict": "accept"}
         if not material:

@@ -47,27 +47,20 @@ def _exec(rt, step: dict) -> dict:
     if tool == "workspace.list":
         return {"entries": rt.workspace.execute("list", ".").get("entries", [])}
     if tool == "text.index":
-        root = rt.workspace.root
-        rows = []
-        for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for name in sorted(files):
-                if name.startswith("."):
-                    continue
-                full = os.path.join(dirpath, name)
-                rel = os.path.relpath(full, root)
-                try:
-                    body = open(full, encoding="utf-8", errors="ignore").read()
-                except OSError:
-                    continue
-                rows.append((rel, os.path.getsize(full), body.count("\n") + 1))
+        scan = rt.workspace.public_walk(".", want_text=True, max_files=200,
+                                        max_bytes=1024 * 1024)
+        rows = [(f["path"], f["bytes"], f.get("lines") or 0) for f in scan["files"]]
         lines = ["# 资料索引", "", "| 文件 | 字节 | 行数 |", "|---|---|---|"]
         lines += [f"| {p} | {b} | {n} |" for p, b, n in rows]
+        if scan["truncated"] or scan["skipped"]:
+            lines += ["", f"> 只处理了 {len(rows)} 个文件；"
+                          f"跳过 {len(scan['skipped'])} 项（私人/链接/超限），"
+                          f"结果不完整。"]
         rt.workspace.execute("write", args["out"], {"content": "\n".join(lines) + "\n"})
-        return {"path": args["out"], "files": len(rows),
-                "bytes": sum(b for _, b, _ in rows)}
+        return {"path": args["out"], "files": len(rows), "bytes": scan["bytes"],
+                "skipped": len(scan["skipped"]), "truncated": scan["truncated"]}
     if tool == "text.dedupe":
-        body = rt.workspace.execute("read", args["path"]).get("text") or ""
+        body = rt.workspace.public_text(args["path"])
         mode = args.get("mode") or "normalized"
         seen, kept, total = set(), [], 0
         for line in body.splitlines():
@@ -83,6 +76,12 @@ def _exec(rt, step: dict) -> dict:
         return {"path": args["out"], "mode": mode, "before": total,
                 "after": len(kept), "dropped": total - len(kept)}
     raise FlowError(tool)
+
+
+def run_step(rt, step: dict) -> dict:
+    """执行单个已登记步骤（供本地工作路径复用同一套权限检查）。"""
+    _check(step)
+    return _exec(rt, step)
 
 
 class Flow:

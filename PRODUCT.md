@@ -77,3 +77,14 @@
 - 工作台只接受**已登记**的确定性算子（`workspace.*`、`text.index`、`text.dedupe`），
   无 shell、无网络；模型写的代码不会自动获得执行权。
 - 界面上"她在经营什么"显示兴趣、项目状态/来源、最近动作；不再用植物湿度或页数撑场面。
+
+## 0.1001 修正：网页入口接通工作台 + 路径边界
+
+- `/api/project` 现在按真实材料建项目：`text.index`（必要时 `text.dedupe`）是**已登记**
+  的确定性步骤，由内核校验工具名与参数；模型不再写 120 字空泛笔记顶替。
+  用户可在页面点「整理资料」明确指定一件事（`origin=user_request`）；她自己的提案
+  仍先经 Laya，选择等待就返回 `waited` 且不建项目。
+- 枚举/读取统一走 `Workspace.public_walk/public_text`：realpath 校验、拒绝符号链接逃逸、
+  默认排除 `private` 子树、文件数与总字节限量；被跳过/截断时工件里如实写"结果不完整"。
+- 项目阶段 idea→prototype→verified，`sources` 记录材料与版本，`result.receipts` 保存每步
+  真实输出；界面可按项目展开工件预览（只读、500 字）。

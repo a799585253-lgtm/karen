@@ -105,3 +105,17 @@
 
 注意：结构检查只证明工件形状（字数/行数/小节标记），不证明内容语义正确；
 `text.index`/`text.dedupe` 的结果是确定性算子输出，可核对，但不是"她理解了资料"。
+
+### 入口与边界验收（0.1001 修正）
+
+| 检查 | 期望 | 证据 |
+|---|---|---|
+| 网页入口建的是真实项目 | `/api/project` 生成 text.index 步骤并跑出回执 | `/tmp/KAREN_ENTRY_3`：`prj-57486f5a` stage=verified |
+| 工件可查看 | snapshot 里 `artifact_preview` 有索引表 | 同上，预览含 `| 文件 | 字节 | 行数 |` |
+| 私人不进模型/工件 | private 与链接被跳过并计数 | `tests/test_workbench_boundary.py` B1–B13 |
+| 输出逃逸被拒 | `out="../escape.md"` 抛 SandboxViolation | B13 |
+| 部分处理如实标记 | 索引尾部写"跳过 N 项…结果不完整" | 工件与 B7 |
+| 等待不建项目 | Laya wait → `{"waited": …}`，项目数不变 | `test_project_entry` P2 |
+
+`text.index` 会把先前生成的 `notes/index-*` 也列进索引（它确实是 workspace 里的公开文件）；
+这只是噪声，不是越权；后续可按来源过滤，未在本轮实现。

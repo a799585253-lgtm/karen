@@ -59,6 +59,78 @@ class Workspace:
                                    detail={"target": target, "resolved": joined})
         return joined
 
+    # ---------------------------------------------------------------- enumerate
+    PRIVATE_SEGMENTS = {"private", ".private"}
+
+    def _is_private_rel(self, rel: str) -> bool:
+        return any(seg in self.PRIVATE_SEGMENTS for seg in rel.split(os.sep))
+
+    def public_walk(self, target: str = ".", *, want_text: bool = False,
+                    max_files: int = 200, max_bytes: int = 2 * 1024 * 1024) -> dict:
+        """枚举可公开处理的文件：拒绝符号链接逃逸、默认排除 private 子树、限量。
+
+        所有路径都走 realpath 校验；顶层符号链接目录直接不进入。
+        返回 truncated 标记，调用方必须如实说明"只处理了一部分"。
+        """
+        base = self._resolve(target)
+        rows: list[dict] = []
+        skipped: list[str] = []
+        total = 0
+        truncated = False
+        for dirpath, dirs, files in os.walk(base, followlinks=False):
+            keep = []
+            for d in sorted(dirs):
+                full = os.path.join(dirpath, d)
+                rel = os.path.relpath(full, self.root)
+                if d in self.PRIVATE_SEGMENTS or os.path.islink(full):
+                    skipped.append(rel)
+                    continue
+                keep.append(d)
+            dirs[:] = keep
+            for name in sorted(files):
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, self.root)
+                if self._is_private_rel(rel) or os.path.islink(full):
+                    skipped.append(rel)
+                    continue
+                real = os.path.realpath(full)
+                if not real.startswith(self.root + os.sep):
+                    skipped.append(rel)
+                    continue
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    skipped.append(rel)
+                    continue
+                if len(rows) >= max_files or total + size > max_bytes:
+                    truncated = True
+                    break
+                total += size
+                row = {"path": rel, "bytes": size, "lines": None}
+                if want_text:
+                    try:
+                        body = open(real, encoding="utf-8", errors="ignore").read()
+                    except OSError:
+                        skipped.append(rel)
+                        continue
+                    row["text"] = body
+                    row["lines"] = body.count("\n") + 1
+                rows.append(row)
+            if truncated:
+                break
+        return {"files": rows, "skipped": skipped, "truncated": truncated,
+                "bytes": total}
+
+    def public_text(self, target: str, *, max_bytes: int = 512 * 1024) -> str:
+        """读一个可公开文件（拒绝 private 与符号链接逃逸）。"""
+        full = self._resolve(target)
+        rel = os.path.relpath(full, self.root)
+        if self._is_private_rel(rel) or os.path.islink(full):
+            raise SandboxViolation("private or symlinked path refused",
+                                   detail={"target": target})
+        with open(full, encoding="utf-8", errors="ignore") as f:
+            return f.read(max_bytes)
+
     def _check_grant(self, grant: dict, op: str) -> None:
         if op not in grant.get("ops", []):
             raise Unauthorized(f"operation {op!r} not granted",
