@@ -49,6 +49,10 @@ def _exec(rt, step: dict) -> dict:
     if tool == "text.index":
         scan = rt.workspace.public_walk(".", want_text=True, max_files=200,
                                         max_bytes=1024 * 1024)
+        # 自己的旧产物不再当索引材料，避免递归制造忙碌。
+        scan["files"] = [f for f in scan["files"]
+                         if not (f["path"].startswith("notes/index-")
+                                 or f["path"].startswith("notes/dedupe-"))]
         rows = [(f["path"], f["bytes"], f.get("lines") or 0) for f in scan["files"]]
         lines = ["# 资料索引", "", "| 文件 | 字节 | 行数 |", "|---|---|---|"]
         lines += [f"| {p} | {b} | {n} |" for p, b, n in rows]

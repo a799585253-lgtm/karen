@@ -246,21 +246,40 @@ class Hub:
             if not scan["files"]:
                 return {"skipped": "没有可处理的公开材料"}
             slug = uuid_slug(cand["title"])
-            index_path = f"notes/index-{slug}.md"
-            steps = [{"id": "index", "tool": "text.index", "args": {"out": index_path}}]
-            texty = [f for f in scan["files"] if f["path"].endswith((".md", ".txt"))]
-            if texty:
-                big = max(texty, key=lambda f: f["bytes"])
-                steps.append({"id": "dedupe", "tool": "text.dedupe",
-                              "args": {"path": big["path"],
-                                       "out": f"notes/dedupe-{slug}.md",
-                                       "mode": "normalized"}})
+            from . import planner as plannermod
+            if title:
+                plan = plannermod.understand(title, "notes", self.rt.workspace)
+            else:
+                plan = {"capability": "index", "args": {}, "reason": "从真实缺口建索引"}
+            cap = plan.get("capability")
+            if cap not in ("index", "dedupe"):
+                return {"unsupported": plan.get("reason") or f"项目不支持 {cap}"}
+            if cap == "dedupe" and not plan.get("args", {}).get("path"):
+                big = max((f for f in scan["files"]
+                           if f["path"].endswith((".md", ".txt"))),
+                          key=lambda f: f["bytes"], default=None)
+                if not big:
+                    return {"skipped": "没有可去重的文本文件"}
+                plan["args"] = {"path": big["path"]}
+            steps = plannermod.steps_for(cap, plan.get("args") or {}, slug)
+            index_path = steps[0]["args"].get("out", f"notes/index-{slug}.md")
+            sources = []
+            for f in scan["files"][:8]:
+                try:
+                    digest = self.rt.workspace.public_text(f["path"], max_bytes=64 * 1024)
+                except Exception:                    # noqa: BLE001
+                    digest = ""
+                import hashlib
+                sources.append({"path": f["path"], "bytes": f["bytes"],
+                                "sha256": hashlib.sha256(digest.encode()).hexdigest()[:16]
+                                if digest else None,
+                                "version": f"sha16:{hashlib.sha256(digest.encode()).hexdigest()[:12]}"
+                                if digest else "unreadable"})
             p = self.projects.create(
                 cand["title"], cand.get("why", ""), steps,
                 origin=cand.get("origin", "self"), artifact=index_path,
-                sources=[{"path": f["path"], "bytes": f["bytes"], "version": "live"}
-                         for f in scan["files"][:8]],
-                accept_markers=["资料索引", "| 文件"])
+                sources=sources, accept_markers=["资料索引", "| 文件"]
+                if cap == "index" else ["去重", "丢弃"])
             self.sched.add("project.advance", time.time() + 2,
                            {"action": "continue", "id": p["id"]})
             self.projects.advance(p["id"], max_steps=1)   # 立刻走第一步，回执可见
@@ -453,6 +472,13 @@ class Hub:
         except Exception:                            # noqa: BLE001
             pass
         interests = []
+        digest = ""
+        try:
+            from . import resident as residentmod
+            snap = residentmod.snapshot_db(self.db, self.projects)
+            digest = residentmod.digest_text(snap) if snap else ""
+        except Exception:                            # noqa: BLE001
+            digest = ""
         try:
             import sqlite3
             cc = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)
@@ -489,6 +515,7 @@ class Hub:
                 "activity_on": self.activity_on, "interval": self.interval,
                 "budget": b, "activity": activity,
                 "interests": interests, "projects": projects,
+                "state_digest": digest,
                 "messages": list(reversed(messages)), "counts": counts}
 
 
@@ -551,6 +578,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 <aside>
   <div class="box"><h2>她在经营什么</h2>
     <div id="intr" style="font-size:13px;color:var(--muted);margin-bottom:6px">—</div>
+    <div id="dig" style="font-size:11.5px;color:#8a8579;white-space:pre-wrap;
+      margin-bottom:6px">—</div>
     <ul id="proj" style="list-style:none;margin:0 0 6px;padding:0;font-size:13px"></ul>
     <h2 style="font-size:12px;color:var(--muted);margin:10px 0 2px">最近动作</h2>
     <ul id="acts"><li>—</li></ul></div>
@@ -633,6 +662,8 @@ async function refresh(){
            (i.note||'').startsWith('[user]')?' · user':
            (i.note||'').startsWith('[self]')?' · self':'')).join(' · ')
       : '还没有维持中的兴趣';}
+    const dg=$('#dig');
+    if(dg){dg.textContent=s.state_digest||'（还没有内部状态记录）';}
     const pj=$('#proj');
     if(pj){pj.innerHTML='';
       const rows=(s.projects||[]).slice().reverse();

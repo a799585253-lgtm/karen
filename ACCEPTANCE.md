@@ -119,3 +119,16 @@
 
 `text.index` 会把先前生成的 `notes/index-*` 也列进索引（它确实是 workspace 里的公开文件）；
 这只是噪声，不是越权；后续可按来源过滤，未在本轮实现。
+
+### 0.1002 验收
+
+| 检查 | 期望 | 证据 |
+|---|---|---|
+| 状态贯穿交谈 | 提示含机制值与项目/失败/选择依据 | `resident.digest_text`；R1 |
+| 反馈只记一次 | 同一消息 id 不重复 | R2；关系 0.50→0.55 |
+| 夸奖不自动接活 | 反馈轮 intent 强制 chat | `/tmp/real_exp2.py`：决定=回应 |
+| 确定性算术 | 12*(3+4)=84，无 eval | R5；真实回复 84.0 |
+| 超范围明确未支持 | 写小说 → negotiate 未支持 | 同上 |
+| 索引不吃自己产物 | index-old/dedupe-old 不出现 | R9 |
+| 暂停真停 | paused/activity_on → 0 次 run_due | test_project_entry P5/P5b/P7 |
+| 常驻命令 | start/stop/status 只碰本项目 | `bin/karen-resident`；pid 184579 |

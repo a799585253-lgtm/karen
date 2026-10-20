@@ -88,3 +88,17 @@
   默认排除 `private` 子树、文件数与总字节限量；被跳过/截断时工件里如实写"结果不完整"。
 - 项目阶段 idea→prototype→verified，`sources` 记录材料与版本，`result.receipts` 保存每步
   真实输出；界面可按项目展开工件预览（只读、500 字）。
+
+## 0.1002：居民闭环与常驻
+
+- 交谈读取同一份真实状态：`resident.snapshot/digest` 从 affect、interests、projects、
+  choose 记录、relationship 生成摘要，写进每轮提示；不再"一律不确定"。
+- 夸奖/批评按用户消息事件 id 记账一次：关系信任 ±0.02（不是满格），效价 ±0.10；
+  界面刷新/轮询不会重复计入。夸奖不等于事实正确，也不自动接活。
+- 意图对齐：`planner` 把请求映射到真实能力（索引 / 去重 / 抽取要点 / 确定性算术），
+  缺材料就协商，超范围明确"未支持"，不再把任意请求降级成三条摘录。
+- 项目能力两类：资料索引与去重比较（各自输入、完成标准、失败原因）；材料版本记 sha16。
+- 索引进真实执行路径时排除 `notes/index-*`、`notes/dedupe-*`，不再递归把自己的产物当材料。
+- 常驻：`bin/karen-resident {start|stop|status|resume|logs}`，实例
+  `~/.local/share/karen/resident`（从 /tmp/KAREN_TRIAL2 迁移，旧目录保留）。
+  暂停/关自主活动时队列保留、一步不跑；只停本项目 PID（校验 cmdline+端口）。

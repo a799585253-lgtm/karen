@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-from . import flows, payload, verify_work, will
+from . import flows, payload, planner, resident, verify_work, will
 from .talk import Talker, _parse
 
 SYSTEM = ("你是凯伦，住在一间小房间里。说话具体、简短，不夸张。"
@@ -36,7 +36,8 @@ class LocalChat:
         ctx = self.wiki.context(text, k=2, max_chars=400)
         acts = payload.activity_digest(self.rt.store, 3)
         rules = self._active_rules()
-        parts = []
+        state = resident.digest_text(resident.snapshot(self.rt.store, self.projects))
+        parts = ["你现在能从表里读到的状态（不是猜测）：\n" + state]
         if rules:
             parts.append("你必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:4]))
         if hist:
@@ -77,33 +78,38 @@ class LocalChat:
         return u
 
     # ------------------------------------------------------------ work (local)
-    def _local_work(self, text: str, target: str | None) -> dict:
-        """按能力路由：索引/去重走登记算子；其余才做抽取式摘要。"""
-        low = (text or "").lower()
+    def _run_capability(self, plan: dict, text: str, target: str | None) -> dict:
+        cap = plan.get("capability")
+        args = plan.get("args") or {}
         try:
-            if "索引" in text or "index" in low:
-                out = "notes/index-live.md"
-                res = flows.run_step(self.rt, {"tool": "text.index",
-                                               "args": {"out": out}})
-                tail = "；结果不完整（有跳过/超限）" if res.get("truncated") or res.get("skipped") else ""
-                return {"ok": True, "check": f"索引 {res['files']} 个文件，"
-                                             f"{res['bytes']} 字节{tail}",
-                        "path": out, "verdict": "accept"}
-            if "去重" in text or "dedupe" in low:
-                if not target:
-                    return {"ok": False, "check": "去重需要指定一个文件",
-                            "path": None, "verdict": "accept"}
+            if cap == "arithmetic":
+                val = args.get("value")
+                return {"ok": True, "check": f"{args.get('expr')} = {val}",
+                        "path": None, "text": str(val), "verdict": "accept"}
+            if cap == "index":
+                out = args.get("out") or "notes/index-live.md"
+                res = flows.run_step(self.rt, {"tool": "text.index", "args": {"out": out}})
+                return {"ok": True, "path": out,
+                        "check": f"索引 {res['files']} 个文件，{res['bytes']} 字节"
+                                 + ("；有跳过" if res.get("skipped") else ""),
+                        "verdict": "accept"}
+            if cap == "dedupe":
                 out = "notes/dedupe-live.md"
                 res = flows.run_step(self.rt, {"tool": "text.dedupe",
-                                               "args": {"path": target, "out": out,
+                                               "args": {"path": args["path"], "out": out,
                                                         "mode": "normalized"}})
-                return {"ok": True, "check": f"{res['mode']}：{res['before']} → "
-                                             f"{res['after']}（丢弃 {res['dropped']}）",
-                        "path": out, "verdict": "accept"}
+                return {"ok": True, "path": out,
+                        "check": f"{res['before']} → {res['after']}（丢弃 {res['dropped']}）",
+                        "verdict": "accept"}
+            if cap == "summarize":
+                return self._local_work(text, target)
         except Exception as e:                       # noqa: BLE001
-            return {"ok": False, "check": f"算子拒绝：{type(e).__name__}: {e}",
+            return {"ok": False, "check": f"算子失败：{type(e).__name__}: {e}",
                     "path": None, "verdict": "accept"}
+        return {"ok": False, "check": f"未支持：{cap}", "path": None, "verdict": "accept"}
 
+    def _local_work(self, text: str, target: str | None) -> dict:
+        """抽取式摘要：模型只挑句子，原文由程序逐字取出。"""
         material = ""
         truncated = False
         if target:
@@ -209,26 +215,46 @@ class LocalChat:
     # ------------------------------------------------------------ say
     def say(self, text: str) -> dict:
         text = text.strip()[:400]
-        self.rt.store.append("user_message", "user", "human_testimony",
-                             {"text": text}, episode="talk")
+        uid = self.rt.store.append("user_message", "user", "human_testimony",
+                                   {"text": text}, episode="talk")
         u = self.understand(text)
+        plan = planner.understand(text, u.get("target"), self.rt.workspace)
+        if (u["intent"] in ("chat", "question") and plan.get("capability")
+                and not plan.get("missing") and not plan.get("unsupported")):
+            u["intent"] = "work"          # 能真的做的请求，不会因为模型分类成闲聊就丢掉
+        elif (u["intent"] in ("chat", "question") and plan.get("unsupported")
+              and re.search(r"(帮我|给我|请|写一|做一个|能不能|可以帮我|替我)", text)):
+            u["intent"] = "work"          # 明确请求但超出能力：要如实说未支持
         decision, extra, work = "回应", "", None
+
+        # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
+        fb = None
+        if re.search(r"(很棒|真棒|厉害|做得好|谢谢|喜欢你|真不错|不错)", text):
+            fb = resident.note_feedback(self.rt.store, "praise", text, uid)
+        elif re.search(r"(很烂|垃圾|没用|讨厌你|太差了|失望)", text):
+            fb = resident.note_feedback(self.rt.store, "criticism", text, uid)
+        if fb and fb.get("recorded"):
+            u["intent"] = "chat"          # 夸奖/批评只记账，不顺手开工
 
         if u["intent"] == "work":
             target = u.get("target") or None
             running = self.projects.list(status="running") if self.projects else []
-            if running:
-                # 手上项目没做完：先协商，不叠新活，也不假装没看见。
+            plan = planner.understand(text, target, self.rt.workspace)
+            if running and plan.get("capability") not in ("arithmetic",):
                 decision = (f"negotiate：我手上的「{running[0]['title']}」还没做完，"
                             f"先让我做到一个停点")
+            elif plan.get("missing"):
+                decision = f"negotiate：{plan['missing']}"
+            elif plan.get("unsupported") or not plan.get("capability"):
+                decision = f"negotiate：{plan['reason']}"
             else:
                 d = will.decide(self.rt.store, self.rt.clock, request=text,
                                 target=target, cost_units=0)   # 本地推理不消耗云端单位
                 if d["verdict"] != "accept":
                     decision = f"{d['verdict']}：{d['reason']}"
                 else:
-                    work = self._local_work(text, target)
-                    decision = "接受并完成" if work["ok"] else "接受但未通过验收"
+                    work = self._run_capability(plan, text, target)
+                    decision = "接受并完成" if work["ok"] else "接受但未完成"
                     extra = f"执行结果：{work['check']}"
         elif u["intent"] in ("correct", "revoke"):
             ids, _ = self.talker._vocab()
@@ -238,10 +264,19 @@ class LocalChat:
                 decision, extra = self._language_rule(
                     u.get("claim") or text, revoke=(u["intent"] == "revoke"))
 
+        fb_line = ""
+        if fb and fb.get("recorded"):
+            fb_line = (f"\n系统记录：这轮{'夸奖' if fb['polarity'] == 'praise' else '批评'}"
+                       f"已计入状态（效价 {fb['delta_valence']:+.2f}），不是满格信任。")
         prompt = self._context(text) or "（没有更多背景）"
-        r = self.gen.generate(SYSTEM, f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
-                                      f"{('；' + extra) if extra else ''}",
-                              max_tokens=180, temperature=0.7)
+        r = self.gen.generate(
+            SYSTEM,
+            f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"
+            f"{('；' + extra) if extra else ''}{fb_line}\n"
+            "回答要求：用上面表里的具体状态和最近作品/失败回答，不要说你不知道自己的状态；"
+            "夸奖时具体回应被夸的那件事并说明已记录，不要泛泛道谢；"
+            "批评时说明你会怎么改，不要辩解；没有记录的事就说没有记录。",
+            max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
         self.rt.store.append("assistant_message", "karen", "self_report",
                              {"text": reply, "intent": u["intent"],

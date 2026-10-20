@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# 常驻本地居民：只管理本项目启动的 8890 进程。
+# 用法：karen-resident {start|stop|status|resume|logs}
+set -euo pipefail
+
+ROOT="/home/sadism/Documents/Codex/karen"
+HOME_DIR="${KAREN_RESIDENT_HOME:-$HOME/.local/share/karen/resident}"
+PORT="${KAREN_RESIDENT_PORT:-8890}"
+PIDFILE="$HOME_DIR/run/web.pid"
+LOG="$HOME_DIR/logs/web.log"
+PY="${PYTHON:-python3}"
+
+mkdir -p "$HOME_DIR/run" "$HOME_DIR/logs"
+
+alive() {
+  [[ -f "$PIDFILE" ]] || return 1
+  local pid; pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  # 只认自己的进程：命令行必须同时含 karen.web 和本端口
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "karen.web" || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "--port $PORT" || return 1
+  return 0
+}
+
+case "${1:-status}" in
+  start)
+    if alive; then echo "已在运行 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"; exit 0; fi
+    cd "$ROOT"
+    KAREN_HOME="$HOME_DIR" KAREN_SPEND_DB="$HOME_DIR/spend.db" \
+      PYTHONPATH=src nohup "$PY" -m karen.web --state "$HOME_DIR" --local \
+      --no-browser --port "$PORT" >> "$LOG" 2>&1 &
+    echo $! > "$PIDFILE"
+    sleep 2
+    if alive; then echo "已启动 pid=$(cat "$PIDFILE") http://127.0.0.1:$PORT/"; else
+      echo "启动失败，日志：$LOG"; tail -20 "$LOG"; exit 1; fi
+    ;;
+  stop)
+    if ! alive; then echo "没有在运行"; rm -f "$PIDFILE"; exit 0; fi
+    pid="$(cat "$PIDFILE")"; kill "$pid"
+    for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$pid" 2>/dev/null; then echo "仍在退出中：$pid"; exit 1; fi
+    rm -f "$PIDFILE"; echo "已停止 $pid"
+    ;;
+  status)
+    if alive; then
+      echo "运行中 pid=$(cat "$PIDFILE") 实例=$HOME_DIR 端口=$PORT"
+      curl -s "http://127.0.0.1:$PORT/api/state" | python3 -c \
+        "import json,sys; s=json.load(sys.stdin); print('local=%s cloud=%s/%s paused=%s activity=%s' % (s['mode']['local'], s['budget']['attempts'], s['budget']['cap'], s['paused'], s['activity_on']))" 2>/dev/null || true
+    else
+      echo "未运行；实例=$HOME_DIR"
+    fi
+    ;;
+  resume)
+    "$0" start
+    ;;
+  logs)
+    tail -n "${2:-40}" "$LOG"
+    ;;
+  *)
+    echo "用法：$0 {start|stop|status|resume|logs}"; exit 2
+    ;;
+esac
