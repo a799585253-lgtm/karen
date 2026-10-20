@@ -95,8 +95,17 @@ class LocalChat:
         elif a["valence"] < -0.25:
             mood = "心情偏低落"
         else:
-            mood = "心情中性"
-        return f"按机制记录：{mood}，{calm}，{control}，{unsure}。"
+            mood = "心情比较平"
+        return f"现在{mood}，{calm}，{control}，{unsure}。"
+
+    def _relationship_words(self) -> str:
+        r = resident.snapshot(self.rt.store, self.projects).get("relationship") or {}
+        trust = float(r.get("trust", 0.5))
+        if trust >= 0.6:
+            return "关系比较稳，愿意接住对方的关心，也可以分享自己的状态。"
+        if trust <= 0.35:
+            return "关系还在建立，可以回应关心，但会保留一点。"
+        return "关系一般，可以聊，但还没到很亲近。"
 
     def _records_text(self) -> str:
         c = self.rt.store.conn
@@ -342,6 +351,11 @@ class LocalChat:
             parts.append("兴趣事实：" + ("；".join(n for n in names if n) or "暂无"))
         if "affect_words" in needs:
             parts.append("当前功能状态：" + self._state_words())
+        if "state_words" in needs:
+            parts.append("真实功能状态：" + self._state_words()
+                         + "（自然表达，不报数值；不把它说成人类主观体验的证明，也不要否认自己有状态）")
+        if "relationship" in needs:
+            parts.append("关系事实：" + self._relationship_words())
         if "debug" in needs:
             parts.append("机制数值：\n" + resident.digest_text(
                 resident.snapshot(self.rt.store, self.projects)))
@@ -375,6 +389,7 @@ class LocalChat:
             "purpose 只填一个：identity_pref（名字/身份偏好）、autonomy_plan（她自己接下来想做什么）、"
             "companionship（想聊/陪伴）、recall（问刚才/原话）、ownership（谁答应/谁的约定）、"
             "evaluation（对凯伦的真实评价）、rule_change（立/改/撤销规则）、explanation（为什么/解释）、"
+            "state_query（问她当前心情/情绪/状态）、relationship（关心/关系互动）、"
             "smalltalk（寒暄）、execute（明确要她做事）、boundary（表达边界/拒绝）、other\n"
             "reference 只填一个：current / previous_topic / previous_statement / third_party / none\n"
             "示例：{\"intent\":\"chat\",\"purpose\":\"explanation\",\"topic\":\"名字偏好\","
@@ -420,7 +435,11 @@ class LocalChat:
         purpose = u.get("purpose")
         # 只在模型没给/给了 other 时做类型兜底；硬边界（规则、边界、真实评价）始终由内核核对
         if not purpose or purpose == "other":
-            if re.search(r"(名字|称呼|叫什么)", text):
+            if re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
+                purpose = "state_query"
+            elif re.search(r"(关心你|在乎你|喜欢你|关系|怎么回应|你会怎么想)", text):
+                purpose = "relationship"
+            elif re.search(r"(名字|称呼|叫什么)", text):
                 purpose = "identity_pref"
             elif re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作|今天不想)", text):
                 purpose = "companionship"
@@ -711,7 +730,8 @@ class LocalChat:
         rule_mark = re.search(r"(以后|下次|记住|别再|不要|撤销|收回|取消刚才)", text)
         req_mark = re.search(r"(帮我|给我|请|做一个|建立|整理一下|生成|检索|算一下)", text)
         neg_exec = re.search(r"(没让你|不用你|别催|不要催|不想干活|不想工作|"
-                             r"别做|不用做|不要做|别整理|不用整理|不需要你)", text)
+                             r"别做|不用做|不要做|别整理|不用整理|不需要你|"
+                             r"别执行|不要执行|先别执行)", text)
         if neg_exec and u["intent"] == "work":
             u["intent"] = "chat"
             u["purpose"] = "boundary" if re.search(r"(没让你|不用你|别催|不要催)", text) \
@@ -723,7 +743,11 @@ class LocalChat:
         if u.get("purpose") == "rule_change" and u["intent"] not in ("correct", "revoke"):
             u["purpose"] = "other"
         if u["intent"] not in ("correct", "revoke"):
-            if re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
+            if re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
+                u["purpose"] = "state_query"
+            elif re.search(r"(关心你|在乎你|喜欢你|关系|怎么回应|你会怎么想)", text):
+                u["purpose"] = "relationship"
+            elif re.search(r"(你答应|我答应|谁的约定|还是我的|谁的责任)", text):
                 u["purpose"] = "ownership"
             elif re.search(r"(刚才|原话|上一句|我说了什么)", text) \
                     and not re.search(r"(名字|称呼)", text):
@@ -733,18 +757,21 @@ class LocalChat:
             elif re.search(r"(只想聊|陪我|聊会儿|不想干活|不想工作)", text):
                 u["purpose"] = "companionship"
         plan = planner.understand(text, u.get("target"), self.rt.workspace)
-        imperative = bool(re.search(r"(帮我|给我|请|写一|做一个|建立|建个|整理一下|去重|"
-                                    r"生成|总结一下|计算|算一下|检索|建索引)", text))
-        if (u["intent"] in ("chat", "question") and plan.get("capability")
-                and not plan.get("missing") and not plan.get("unsupported")
-                and not neg_exec
-                and (u.get("purpose") == "execute" or imperative
-                     or plan.get("capability") == "arithmetic")
-                and (imperative or plan.get("capability") == "arithmetic")):
+        req_clause = bool(re.search(
+            r"(帮我|给我|替我|麻烦你|能不能|可以帮我|做一个|写一|建个|建立|去重|"
+            r"总结一下|算一下|计算一下|检索一下|生成一下|整理一下|建索引|"
+            r"给.{0,12}(建|做|整理|检索|生成|写|算)|"
+            r"请.{0,6}(帮|把|给|整理|检索|生成|写|算))", text))
+        arithmetic = (plan.get("capability") == "arithmetic")
+        exec_allowed = bool((req_clause or arithmetic) and not neg_exec)
+        if u["intent"] == "work" and not exec_allowed:
+            u["intent"] = "question" if asks else "chat"
+        if (u["intent"] in ("chat", "question") and exec_allowed
+                and plan.get("capability") and not plan.get("missing")
+                and not plan.get("unsupported")):
             u["intent"] = "work"          # 只有肯定、明确的请求才当执行
-        elif (u["intent"] in ("chat", "question") and plan.get("unsupported")
-              and not neg_exec
-              and re.search(r"(帮我|给我|请|写一|做一个|能不能|可以帮我|替我)", text)):
+        elif (u["intent"] in ("chat", "question") and exec_allowed
+              and plan.get("unsupported")):
             u["intent"] = "work"          # 明确请求但超出能力：要如实说未支持
         decision, extra, work = "回应", "", None
         # 谈话判断：从真实状态形成这一轮立场（聊天/询问路径；工作仍走 will）
@@ -859,6 +886,14 @@ class LocalChat:
                 elif key and key not in reply:
                     reply = j["position"]
                     repair = "failure_detail_dropped"
+            if j["stance"] == "answer_feedback":
+                if re.search(r"(别人说|转述|工件|索引|检索|资料|项目没做成)", reply):
+                    reply = j["position"]
+                    repair = "feedback_target_confused"
+            if j["stance"] == "state_report" and re.search(
+                    r"(没有特定(的)?情绪|只是在背状态表|没有情绪|没有状态)", reply):
+                reply = j["position"]
+                repair = "state_denied"
             if j["stance"] == "clarify_ownership":
                 mc = talk_judge._match_commitment(text, u.get("topic") or "", commits)
                 if commits:

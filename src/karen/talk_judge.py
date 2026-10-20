@@ -21,6 +21,27 @@ def _overlap(a: str, b: str) -> int:
     return len(_bigrams(a) & _bigrams(b))
 
 
+def _match_failure(text: str, failures: list[dict]) -> dict | None:
+    best, score = None, 0
+    for f in failures:
+        s = _overlap(text, f"{f.get('title','')} {f.get('error','')}")
+        if s > score:
+            best, score = f, s
+    return best if score >= 2 else None
+
+
+def _mood_words(affect: dict) -> str:
+    v = float(affect.get("valence", 0))
+    a = float(affect.get("arousal", 0))
+    c = float(affect.get("control", 0.5))
+    u = float(affect.get("uncertainty", 0.3))
+    mood = ("偏正面" if v > 0.25 else ("偏低落" if v < -0.25 else "比较平稳"))
+    calm = "比较平稳" if a < 0.35 else ("有点紧绷" if a > 0.65 else "不算激动")
+    control = "觉得还能掌握" if c >= 0.55 else "有点没把握"
+    unsure = "有些不确定" if u >= 0.5 else "比较确定"
+    return f"心情{mood}，{calm}，{control}，{unsure}"
+
+
 def _match_commitment(text: str, topic: str, commitments: list[dict]) -> dict | None:
     """只有被问的事和某条承诺有实际词面重叠才算，不能拿唯一一条硬认。"""
     blob = f"{text} {topic}"
@@ -87,17 +108,60 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             basis = ["用户表达了边界"]
         needs = ["records"]
 
+    elif purpose == "state_query" or re.search(
+            r"(心情|情绪|感觉|你怎么样|你还好吗|背状态表|没有情绪)", blob):
+        stance = "state_report"
+        if re.search(r"(背状态表|没有情绪|只是在背|假装)", blob):
+            position = (f"不是背状态表；我现在的功能状态是{_mood_words(affect)}。"
+                        "我不会把它说成人类那种主观体验，但也不是没有状态。")
+            basis = ["真实 affect 记录 + 用户质疑当前状态"]
+        else:
+            position = f"我现在功能状态上{_mood_words(affect)}；可以按你问的自然说，不报数字。"
+            basis = ["真实 affect 记录"]
+        needs = ["state_words", "relationship"]
+
+    elif purpose == "relationship" or re.search(
+            r"(关心你|在乎你|喜欢你|怎么回应|关系)", blob):
+        stance = "respond_care"
+        trust = float((meta.get("trust") if isinstance(meta.get("trust"), (int, float))
+                       else affect.get("relation", 0.5)))
+        if trust >= 0.6:
+            position = ("你关心我，我接得住；我可以告诉你我现在的状态，也想继续聊。"
+                        "关心不用变成我必须完成的任务。")
+        elif trust <= 0.35:
+            position = "我接得住你的关心，但我们还在建立关系，我会保留一点，不马上说得很满。"
+        else:
+            position = "你关心我，我愿意回应；可以先告诉你我现在的状态，不必立刻变成承诺。"
+        basis = ["真实关系状态：" + ("较稳" if trust >= 0.6 else
+                                      ("还在建立" if trust <= 0.35 else "一般"))]
+        needs = ["state_words", "relationship"]
+
     elif act == "evaluation" or purpose == "evaluation":
-        if failures:
-            err = (failures[0].get("error") or "")[:50]
+        current_answer = bool(re.search(
+            r"(回答|这句|刚才那句|你说的话|回应|沟通)", text))
+        f = _match_failure(text, failures)
+        if current_answer and not f:
+            stance = "answer_feedback"
+            position = ("这句回答确实不好，我接受这个评价；我先说清楚这一句，"
+                        "不拿别的项目失败来认领。")
+            basis = ["批评指向当前回答/沟通，不是项目结果"]
+            needs = ["affect_words", "recent"]
+        elif f:
+            err = (f.get("error") or "")[:50]
             stance = "acknowledge_specific"
             position = f"这次确实没做成：{err}。这是我该认的，不推给转述或别人。"
-            basis = [f"真实失败记录：{err}"]
+            basis = [f"真实失败记录（{f.get('title','')}）：{err}"]
+            needs = ["affect_words", "records"]
+        elif failures:
+            stance = "ask_which"
+            position = "你指的是哪一次结果？我手上有不同的项目记录，不能拿无关的失败来认领。"
+            basis = ["有失败记录，但和当前评价对象不匹配"]
+            needs = ["records"]
         else:
             stance = "ask_specifics"
             position = "我想知道具体指哪件事；如果是真的，我会改。"
             basis = ["没有对应的失败记录，先要具体依据"]
-        needs = ["affect_words", "records"]
+            needs = ["affect_words", "records"]
 
     elif purpose == "ownership" or re.search(
             r"(你答应|我答应|谁答应|谁的约定|还是我的|责任归属)", blob):
@@ -175,27 +239,36 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         needs = ["identity"]
 
     elif purpose == "explanation" or re.match(r"^(为什么|怎么|原因)", focus):
+        ref = (u.get("reference") or "").strip()
         prev_topic = (meta.get("topic") or "").strip()
-        if not prev_topic:
-            for t in reversed(recent):       # 老历史无元信息时，只把它当话题线索
-                if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
-                    prev_topic = t["text"].strip()[:50]
-                    break
-        if re.search(r"(名字|称呼)", prev_topic):
-            stance = "hold_name"
-            position = "名字我没有特别偏好，也没想改；刚才就是这么个看法。"
-            basis = [f"上一话题：{prev_topic}"]
-            needs = ["identity"]
-        elif prev_topic:
-            stance = "explain_previous"
-            position = f"上一轮说的是「{prev_topic}」；我按那个话题继续解释，不把现在的问句当事实。"
-            basis = [f"上一轮已核准话题：{prev_topic}"]
-            needs = ["recent"]
+        if ref == "current":
+            stance = "answer_current"
+            position = ("这是你现在的提问，不是上一句的追问；我先按当前话题回答，"
+                        "不把上一段当成这题。")
+            basis = ["reference=current"]
+            needs = ["state_words"] if re.search(r"(情绪|心情|感觉|状态)", topic) else ["recent"]
         else:
-            stance = "clarify_referent"
-            position = "我不确定你指的是哪一句，先问清楚再回答。"
-            basis = ["没有上一轮话题元信息"]
-            needs = ["recent"]
+            if not prev_topic:
+                for t in reversed(recent):       # 老历史无元信息时，只把它当话题线索
+                    if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
+                        prev_topic = t["text"].strip()[:50]
+                        break
+            if re.search(r"(名字|称呼)", prev_topic):
+                stance = "hold_name"
+                position = "名字我没有特别偏好，也没想改；刚才就是这么个看法。"
+                basis = [f"上一话题：{prev_topic}"]
+                needs = ["identity"]
+            elif prev_topic:
+                stance = "explain_previous"
+                position = (f"上一轮说的是「{prev_topic}」；我按那个话题继续解释，"
+                            "不把现在的问句当事实。")
+                basis = [f"上一轮已核准话题：{prev_topic}"]
+                needs = ["recent"]
+            else:
+                stance = "clarify_referent"
+                position = "我不确定你指的是哪一句，先问清楚再回答。"
+                basis = ["没有上一轮话题元信息"]
+                needs = ["recent"]
 
     elif purpose == "recall":
         stance = "recall_recent"

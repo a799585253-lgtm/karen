@@ -175,13 +175,23 @@ def t_criticism_after_quote():
             {"intent": "chat", "purpose": "evaluation", "topic": "作品评价",
              "reference": "current", "discourse": "evaluation", "need": "none",
              "focus": "真实批评", "understanding": "真实评价"},
-        ], ["那是别人说的，我不当成自己的经历。", "那是别人说的，我不在意。"], ps)
+            {"intent": "chat", "purpose": "evaluation", "topic": "回答质量",
+             "reference": "previous_statement", "discourse": "evaluation", "need": "none",
+             "focus": "对回答质量的不满", "understanding": "批评当前回答"},
+        ], ["那是别人说的，我不当成自己的经历。", "那是别人说的，我不在意。",
+            "那是别人说的，我不在意。"], ps)
         r1 = chat.say("别人说你这人没用。")
         check("引用先按转述处理", r1["u"].get("stance") == "comment_on_quote", r1["u"])
-        r2 = chat.say("你做得很差。")
-        check("真实批评不再被转述吞掉", "别人说的" not in r2["reply"]
+        r2 = chat.say("资料索引那个项目你做得很差。")
+        check("指向失败项目的批评带上对应回执", "别人说的" not in r2["reply"]
               and "工件过于单薄" in r2["reply"], r2["reply"][:50])
         check("表达冲突被记录为修复", r2.get("repair") == "criticism_as_quotation", r2.get("repair"))
+        r3 = chat.say("你这句回答很差，我说的不是检索项目。")
+        check("当前回答的评价不认领无关失败", r3["u"].get("stance") == "answer_feedback"
+              and "工件过于单薄" not in r3["reply"]
+              and "资料索引" not in r3["reply"], f"{r3['u'].get('stance')}/{r3['reply'][:50]}")
+        check("当前回答评价冲突有界修复", r3.get("repair") == "feedback_target_confused",
+              r3.get("repair"))
         n = rt.store.conn.execute(
             "SELECT COUNT(*) c FROM events WHERE kind='notice' AND payload LIKE '%expression_repair%'"
         ).fetchone()["c"]
@@ -341,9 +351,56 @@ def t_private_history_filtered():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_audit_regressions():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        rt.store.conn.execute(
+            "INSERT INTO affect(at,valence,arousal,control,uncertainty,relation,basis)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (rt.clock.now(), .4, .25, .7, .3, .65, '{"source":"synthetic_test"}'))
+        rt.store.conn.commit()
+        g = Gen([
+            {"intent": "chat", "purpose": "state_query", "topic": "心情",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "当前心情", "understanding": "问心情"},
+            {"intent": "question", "purpose": "explanation", "topic": "情绪状态",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "追问情绪状态", "understanding": "质疑情绪"},
+            {"intent": "question", "purpose": "explanation", "topic": "回应方式",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "关心回应", "understanding": "关心互动"},
+            {"intent": "chat", "purpose": "evaluation", "topic": "回答质量",
+             "reference": "previous_statement", "discourse": "evaluation",
+             "need": "none", "focus": "回答质量", "understanding": "真实评价"},
+        ], ["我心情还不错，挺平稳的。",
+            "我没有特定的情绪，只是在按照之前的讨论来回应。",
+            "我会说：“谢谢你关心我。”",
+            "那是别人说的，我不在意。"])
+        chat = LocalChat(rt, g, None, None, ps)
+        r1 = chat.say("你现在的心情怎么样？")
+        check("状态问题取真实 affect", r1["u"].get("stance") == "state_report"
+              and "真实功能状态" in g.prompts[-1], r1["u"].get("stance"))
+        r2 = chat.say("所以你没有情绪，只是在背状态表吗？")
+        check("被质疑情绪不否认自己的状态", "没有特定" not in r2["reply"]
+              and r2.get("repair") == "state_denied", r2["reply"][:50])
+        check("当前解释不接上一话题", r2["u"].get("purpose") == "state_query", r2["u"])
+        r3 = chat.say("我关心你，你会怎么回应？")
+        check("关心按关系互动处理", r3["u"].get("stance") == "respond_care"
+              and "关系事实" in g.prompts[-1], r3["u"].get("stance"))
+        r4 = chat.say("你这句回答很差，我说的不是检索项目。")
+        check("非执行评价不进入 work", r4["intent"] != "work" and r4["work"] is None
+              and "未执行" not in r4["reply"], f"{r4['intent']}/{r4['reply'][:30]}")
+        check("当前回答评价不认领无关失败", r4["u"].get("stance") == "answer_feedback"
+              and "工件过于单薄" not in r4["reply"], r4["reply"][:50])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
     t_pending_confirmation(); t_recall_event_id(); t_private_history_filtered()
+    t_audit_regressions()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
