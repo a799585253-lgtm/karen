@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>凯伦 · 视觉方向 B「值班台」</title>
+<style>
+  :root{
+    --bg:#0e1114; --panel:#151a1f; --panel2:#1b2127; --ink:#e8e6e1; --muted:#8b939c;
+    --line:#232b33; --cyan:#6fd3c7; --amber:#e0a458; --red:#d0725f;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--ink);
+    font:14px/1.65 -apple-system,"Noto Sans SC","PingFang SC",sans-serif;
+    display:grid;grid-template-rows:auto 1fr auto;height:100vh;
+  }
+  .strip{display:flex;align-items:stretch;gap:1px;background:var(--line);
+    border-bottom:1px solid var(--line);overflow-x:auto}
+  .cell{flex:1;min-width:170px;background:var(--panel);padding:10px 14px}
+  .cell b{display:block;font:600 10px/1 -apple-system,sans-serif;letter-spacing:.16em;
+    color:var(--muted);margin-bottom:6px}
+  .cell .v{font:500 13px/1.5 inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .v.now{color:var(--cyan)}
+  .v.warn{color:var(--amber)}
+  .main{display:grid;grid-template-columns:1fr 300px;min-height:0}
+  .log{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+  .rows{flex:1;overflow:auto;padding:18px 22px;display:flex;flex-direction:column;gap:14px}
+  .row{display:grid;grid-template-columns:52px 1fr;gap:12px;align-items:start}
+  .row time{font:11px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);
+    padding-top:2px}
+  .row .txt{background:var(--panel);border:1px solid var(--line);border-radius:8px;
+    padding:9px 13px;max-width:70ch}
+  .row.me .txt{background:#20313a;border-color:#315a66;margin-left:auto;
+    border-radius:8px 8px 2px 8px}
+  .row.sys .txt{border-style:dashed;color:var(--muted);font-size:12.5px;background:transparent}
+  .row .meta{margin-top:6px;font:11px/1.4 ui-monospace,monospace;color:var(--muted)}
+  .meta .k{color:var(--cyan)}
+  form{display:flex;gap:8px;padding:12px 22px 18px;border-top:1px solid var(--line);
+    background:var(--panel)}
+  input{flex:1;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+    color:var(--ink);padding:10px 12px;font:14px/1.5 inherit}
+  input:focus{outline:none;border-color:var(--cyan)}
+  button{background:transparent;border:1px solid var(--line);color:var(--ink);
+    border-radius:8px;padding:9px 16px;font:13px/1 inherit;cursor:pointer}
+  button:hover{border-color:var(--cyan);color:var(--cyan)}
+  aside{border-left:0;padding:16px;overflow:auto;background:var(--panel)}
+  aside h2{font:600 10px/1 -apple-system,sans-serif;letter-spacing:.16em;color:var(--muted);
+    margin:0 0 10px}
+  aside section{margin-bottom:22px}
+  .bar{height:4px;background:#242c34;border-radius:2px;overflow:hidden;margin-top:6px}
+  .bar i{display:block;height:100%;background:var(--cyan)}
+  .kv{display:flex;justify-content:space-between;font:12.5px/1.9 inherit}
+  .kv span{color:var(--muted)}
+  .pill{display:inline-block;border:1px solid var(--line);border-radius:999px;
+    padding:2px 9px;font:11px/1.5 ui-monospace,monospace;color:var(--muted)}
+  .pill.on{color:var(--cyan);border-color:#2f4d49}
+  .tag{background:#0a0d10;border-top:1px solid var(--line);color:var(--muted);
+    font:11px/1 -apple-system,sans-serif;padding:7px 14px;letter-spacing:.08em}
+  @media (max-width:1000px){ .main{grid-template-columns:1fr} aside{border-top:1px solid var(--line)} }
+</style>
+</head>
+<body>
+  <div class="strip">
+    <div class="cell"><b>现在</b><div class="v now">读《野外的信》· 第 4 页</div></div>
+    <div class="cell"><b>刚才</b><div class="v">给薄荷浇水（土已湿）</div></div>
+    <div class="cell"><b>之前</b><div class="v">拼图试接，未成功</div></div>
+    <div class="cell"><b>额度</b><div class="v">12 次 · 460 分</div></div>
+    <div class="cell"><b>外发</b><div class="v">本句 + 8 轮 + 4 条活动</div></div>
+  </div>
+
+  <div class="main">
+    <div class="log">
+      <div class="rows">
+        <div class="row me"><time>21:41</time><div>
+          <div class="txt">刚才在干什么？</div></div></div>
+        <div class="row"><time>21:41</time><div>
+          <div class="txt">在读《野外的信》，第 4 页。中间给薄荷浇过一次水，土现在还是湿的；拼图试了一下没接上，先放下了。</div>
+          <div class="meta"><span class="k">activity_digest</span> 4 条 · 请求 612 字</div></div></div>
+        <div class="row me"><time>21:42</time><div>
+          <div class="txt">它是不是有点涝？</div></div></div>
+        <div class="row"><time>21:42</time><div>
+          <div class="txt">是。土面还湿着，我那次浇得偏多。先不浇，等干两厘米再看。</div>
+          <div class="meta"><span class="k">指代</span> 它 → plant_mint（上一轮）</div></div></div>
+        <div class="row me"><time>21:43</time><div>
+          <div class="txt">帮我把 notes/brief.md 压成三条要点</div></div></div>
+        <div class="row"><time>21:43</time><div>
+          <div class="txt">我正读到一半，现在接会打断。十分钟后我来做；要是你现在就要，我把书签夹好再开工。</div>
+          <div class="meta"><span class="k">意愿</span> negotiate · 依据 interests(book_field, maintained)</div></div></div>
+        <div class="row sys"><time>系统</time><div>
+          <div class="txt">未授权外发：这里只显示预览清单，本次不会调用模型。</div></div></div>
+      </div>
+      <form onsubmit="return false">
+        <input placeholder="和她说点什么…" aria-label="输入">
+        <button>发送</button>
+      </form>
+    </div>
+
+    <aside>
+      <section>
+        <h2>房间</h2>
+        <div class="kv"><span>薄荷</span><b>湿度 2 / 5</b></div>
+        <div class="bar"><i style="width:40%"></i></div>
+        <div class="kv" style="margin-top:10px"><span>野外的信</span><b>4 / 6 页</b></div>
+        <div class="bar"><i style="width:66%"></i></div>
+        <div class="kv" style="margin-top:10px"><span>拼图</span><b>0 / 1</b></div>
+        <div class="bar"><i style="width:0"></i></div>
+      </section>
+      <section>
+        <h2>运行</h2>
+        <div class="kv"><span>模式</span><b>连续（多轮）</b></div>
+        <div class="kv"><span>自主活动</span><b><span class="pill">关</span></b></div>
+        <div class="kv"><span>暂停</span><b><span class="pill">否</span></b></div>
+        <div class="kv"><span>外发授权</span><b><span class="pill on">未开启</span></b></div>
+      </section>
+      <section>
+        <h2>本次会话</h2>
+        <div class="kv"><span>轮次</span><b>3</b></div>
+        <div class="kv"><span>模型</span><b>deepseek-v4.1-flash</b></div>
+        <div class="kv"><span>调用</span><b>0（预览）</b></div>
+      </section>
+    </aside>
+  </div>
+
+  <div class="tag">方向稿 B「值班台」· 候选，未选定</div>
+</body>
+</html>

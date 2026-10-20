@@ -40,11 +40,16 @@ class Hub:
 
     def __init__(self, state_dir: str, model_config: str | None = None,
                  force_offline: bool = False, interval: float = DEFAULT_INTERVAL,
-                 display: bool = False):
+                 display: bool = False, continuous: bool = False,
+                 approved: bool | None = None):
         self.state_dir = os.path.abspath(state_dir)
         self.db = os.path.join(self.state_dir, "karen.db")
         self.interval = interval
         self.display = bool(display)
+        self.continuous = bool(continuous)
+        # 新增外传默认关闭：只有操作者显式设置环境变量才允许真正发送。
+        self.approved = (os.environ.get("KAREN_CONTINUOUS_APPROVED") == "1"
+                         if approved is None else bool(approved))
         self.q: queue.Queue = queue.Queue()
         self.rt: Runtime | None = None
         self.cfg: dict | None = None
@@ -97,6 +102,9 @@ class Hub:
             if self.live:
                 from .talk import Talker
                 self.talker = Talker(self.rt, self.cfg, self.key)
+                if self.continuous:
+                    from .continuous import Continuous
+                    self.conv = Continuous(self.rt, self.cfg, self.key)
             else:
                 self.talker = None
         except Exception:                            # noqa: BLE001
@@ -144,6 +152,19 @@ class Hub:
                 rt.store.append("notice", "karen", "self_report",
                                 {"kind": "offline", "text": notice}, episode="web")
                 return {"reply": None, "notice": notice}
+            if self.continuous:
+                # 多轮模式：先记话，再看是否获准外发。未获准时只给预览。
+                if not self.approved:
+                    rt.store.append("user_message", "user", "human_testimony",
+                                    {"text": text_}, episode="web")
+                    pv = self.conv.preview(text_)
+                    notice = ("连续模式还没有获准外发：这句话没有发给模型。"
+                              "下面是原本会发送的清单，可在「详情」里核对。")
+                    rt.store.append("notice", "karen", "self_report",
+                                    {"kind": "not_approved", "text": notice},
+                                    episode="web")
+                    return {"reply": None, "notice": notice, "preview": pv}
+                return self.conv.say(text_)
             if self.display:
                 # 展示模式：一次调用，只带这一句和合成房间状态。
                 from .display import reply as display_reply
@@ -180,6 +201,16 @@ class Hub:
                 out["work"] = {"ok": None, "explain": r.get("reply")}
             return out
         return self.call(job, timeout=240)
+
+    def preview(self, text: str) -> dict:
+        """离线预览：算出会外发什么，不调用模型、不写事件。"""
+        def job(rt):
+            if not self.continuous:
+                return {"error": "当前不是连续模式"}
+            if not self.live:
+                return {"error": f"没有接通模型：{self.offline_reason}"}
+            return self.conv.preview(text)
+        return self.call(job)
 
     def _tick(self, rt=None) -> None:
         """Low-frequency autonomy. One step per interval, and it rests."""
@@ -266,7 +297,8 @@ class Hub:
         except Exception:                            # noqa: BLE001
             pass
         return {"mode": {"live": self.live, "model": (self.cfg or {}).get("model"),
-                         "display": self.display,
+                         "display": self.display, "continuous": self.continuous,
+                         "approved": self.approved,
                          "reason": None if self.live else self.offline_reason},
                 "paused": paused, "stopped": stopped,
                 "activity_on": self.activity_on, "interval": self.interval,
@@ -323,6 +355,11 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
     background:#fbf3e6;border-top:1px solid #e3cda6;line-height:1.5"></div>
   <form id="f"><input id="t" placeholder="和她说点什么…" autocomplete="off" maxlength="1000">
   <button class="primary" id="send">发送</button></form>
+  <details id="pvbox" style="display:none;padding:0 18px 12px">
+    <summary style="cursor:pointer;color:var(--muted);font-size:12px">这会发送什么（预览，不调用模型）</summary>
+    <pre id="pv" style="white-space:pre-wrap;font-size:12px;background:#f6f5f2;border:1px solid var(--line);
+      border-radius:8px;padding:10px;max-height:240px;overflow:auto;margin:8px 0 0"></pre>
+  </details>
 </section>
 <aside>
   <div class="box"><h2>她正在做</h2><ul id="acts"><li>—</li></ul></div>
@@ -355,7 +392,16 @@ async function refresh(){
   try{
     const s=await j('/api/state');
     const m=$('#mode');
-    if(s.mode.live&&s.mode.display){
+    if(s.mode.live&&s.mode.continuous){
+      m.textContent='连续模式 · '+(s.mode.model||'')+(s.mode.approved?'':' · 未授权外发');
+      m.className='badge '+(s.mode.approved?'live':'off');
+      $('#hint').style.display='block';
+      $('#hint').textContent=s.mode.approved
+        ?'连续模式会发送：你这一句、最近几条对话、最近真实活动。不读文件、不读账本、不发私人条目。'
+        :'连续模式还没获准外发：发送只会生成本地预览，不会调用模型。核对后由你授权再开启。';
+      $('#pvbox').style.display='block';
+      $('#a').disabled=true;$('#a').textContent='自主活动（连续模式暂关）';
+    }else if(s.mode.live&&s.mode.display){
       m.textContent='展示模式 · '+(s.mode.model||'');
       m.className='badge live';
       $('#hint').style.display='block';
@@ -383,14 +429,30 @@ async function refresh(){
       bubble(x.role==='user'?'me':(x.role==='karen'?'her':'note'),x.text)});
   }catch(e){}
 }
+function showPreview(p){
+  if(!p||!p.understand)return;
+  const b=(p.understand.blocks||[]).map(x=>x.class+' '+x.chars+'字').join('、');
+  $('#pv').textContent='理解请求：'+p.understand.chars+' 字（'+b+'）\n回复请求：'
+    +p.reply.chars+' 字\n\n--- 会发送的内容 ---\n'+p.sample;
+  $('#pvbox').open=true;
+}
 $('#f').addEventListener('submit',async ev=>{
   ev.preventDefault();const el=$('#t');const text=el.value.trim();if(!text)return;
   el.value='';$('#send').disabled=true;
   try{
-    await j('/api/say',{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await j('/api/say',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({text})});
+    if(r.preview)showPreview(r.preview);
+    if(r.fault)note(r.notice||'没有发出去');
     await refresh();                 // the stored event draws the bubble, once
   }catch(e){note('出错：'+e.message)}finally{$('#send').disabled=false;el.focus()}
+});
+$('#t').addEventListener('input',async()=>{
+  if($('#pvbox').style.display==='none')return;
+  const text=$('#t').value.trim();if(!text)return;
+  try{const p=await j('/api/preview',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+    if(!p.error)showPreview(p);}catch(e){}
 });
 $('#p').onclick=async()=>{await j('/api/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});refresh()};
 $('#r').onclick=async()=>{await j('/api/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});refresh()};
@@ -491,6 +553,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(hub.set_paused(False))
             elif path == "/api/activity":
                 self._json(hub.set_activity(bool(body.get("on"))))
+            elif path == "/api/preview":
+                self._json(hub.preview(str(body.get("text") or "")))
             else:
                 self._json({"error": "not found"}, 404)
         except core.BudgetExhausted as e:
@@ -519,9 +583,10 @@ def find_port(preferred: int = 8765, host: str = "127.0.0.1", tries: int = 20) -
 
 def serve(state_dir: str, *, port: int = 0, open_browser: bool = True,
           model_config: str | None = None, force_offline: bool = False,
-          interval: float = DEFAULT_INTERVAL, display: bool = False) -> None:
+          interval: float = DEFAULT_INTERVAL, display: bool = False,
+          continuous: bool = False) -> None:
     hub = Hub(state_dir, model_config=model_config, force_offline=force_offline,
-              interval=interval, display=display)
+              interval=interval, display=display, continuous=continuous)
     p = port or find_port()
     httpd = Server(("127.0.0.1", p), Handler)
     httpd.hub = hub                            # type: ignore[attr-defined]
@@ -531,6 +596,9 @@ def serve(state_dir: str, *, port: int = 0, open_browser: bool = True,
     print(f"模型：{'已接通 ' + (hub.cfg or {}).get('model', '') if hub.live else '离线（' + hub.offline_reason + '）'}")
     if display:
         print("模式：展示模式（单轮；只发送当前这句 + 合成房间状态；自主活动关闭）")
+    if continuous:
+        print("模式：连续模式（多轮 + 意愿 + 工作；"
+              + ("已授权外发" if hub.approved else "未授权外发，只做本地预览") + "）")
     print("只监听 127.0.0.1；按 Ctrl-C 停止。")
     if open_browser:
         try:
@@ -557,10 +625,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
     ap.add_argument("--display", action="store_true",
                     help="展示模式：单轮，只发送当前输入 + 合成房间状态")
+    ap.add_argument("--continuous", action="store_true",
+                    help="连续模式：多轮对话 + 意愿 + 工作（默认不授权外发）")
     a = ap.parse_args(argv)
     serve(a.state, port=a.port, open_browser=not a.no_browser,
           model_config=a.model_config, force_offline=a.offline,
-          interval=a.interval, display=a.display)
+          interval=a.interval, display=a.display, continuous=a.continuous)
     return 0
 
 

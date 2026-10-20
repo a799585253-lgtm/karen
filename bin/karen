@@ -54,6 +54,10 @@ case "$sub" in
     # One fixed synthetic prompt; see tools/wire_check.py.
     exec python3 "$here/tools/wire_check.py" --state "${KAREN_HOME}" "$@"
     ;;
+  preview)
+    # 离线预览：这句话会外发什么。不调用模型。
+    exec python3 "$here/tools/preview_payload.py" --state "${KAREN_HOME}" "$@"
+    ;;
   balance)
     python3 -m karen.cli budget --state "$KAREN_HOME" "$@"
     ;;

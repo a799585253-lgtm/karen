@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>凯伦 · 视觉方向 A「书桌」</title>
+<style>
+  :root{
+    --paper:#f4f0e8; --ink:#241f1a; --muted:#6d6459; --line:#d9d1c3;
+    --accent:#7a4b2a; --soft:#efe9dd; --card:#fbf8f2;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--paper); color:var(--ink);
+    font:15px/1.75 "Songti SC","Noto Serif CJK SC",Georgia,serif;
+    display:grid; grid-template-columns:220px 1fr 280px; gap:0;
+  }
+  .rail{border-right:1px solid var(--line); padding:26px 20px; overflow:auto}
+  .rail h2, .side h2{
+    font:600 11px/1.4 -apple-system,"Noto Sans SC",sans-serif;
+    letter-spacing:.14em; color:var(--muted); margin:0 0 14px; text-transform:uppercase;
+  }
+  .rail ol{list-style:none;margin:0;padding:0}
+  .rail li{padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;line-height:1.6}
+  .rail li time{display:block;font:11px/1 -apple-system,sans-serif;color:var(--muted);
+    letter-spacing:.08em;margin-bottom:4px}
+  .rail .now{color:var(--accent)}
+  main{display:flex;flex-direction:column;min-width:0;background:var(--card)}
+  header{padding:22px 34px 14px;border-bottom:1px solid var(--line);display:flex;
+    align-items:baseline;justify-content:space-between;gap:16px}
+  h1{font-size:19px;font-weight:600;margin:0;letter-spacing:.02em}
+  .state{font:12px/1.4 -apple-system,sans-serif;color:var(--muted)}
+  .thread{flex:1;overflow:auto;padding:28px 34px;display:flex;flex-direction:column;gap:22px}
+  .say{max-width:46ch}
+  .say .who{font:11px/1 -apple-system,sans-serif;letter-spacing:.12em;color:var(--muted);
+    margin-bottom:6px}
+  .say.me{margin-left:auto;text-align:right}
+  .say.me .body{background:var(--soft);border-radius:14px 14px 4px 14px;padding:10px 14px;
+    display:inline-block;text-align:left}
+  .say.her .body{padding:0;font-size:15.5px}
+  .quote{border-left:2px solid var(--line);padding-left:12px;color:var(--muted);font-size:13px}
+  form{display:flex;gap:10px;padding:16px 34px 26px;border-top:1px solid var(--line)}
+  input{flex:1;border:0;border-bottom:1px solid var(--line);background:transparent;
+    padding:8px 2px;font:15px/1.6 inherit;color:var(--ink)}
+  input:focus{outline:none;border-bottom-color:var(--accent)}
+  button{border:1px solid var(--line);background:transparent;border-radius:999px;
+    padding:7px 18px;font:13px/1 -apple-system,sans-serif;color:var(--ink);cursor:pointer}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  .side{border-left:1px solid var(--line);padding:26px 22px;overflow:auto}
+  .side section{margin-bottom:26px}
+  .kv{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;
+    border-bottom:1px dotted var(--line)}
+  .kv span{color:var(--muted)}
+  .room{list-style:none;margin:0;padding:0;font-size:13px}
+  .room li{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dotted var(--line)}
+  .room em{font-style:normal;color:var(--muted);font:12px/1 -apple-system,sans-serif}
+  .tag{position:fixed;right:14px;bottom:12px;background:transparent;color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;
+    font:11px/1 -apple-system,sans-serif;padding:6px 11px;letter-spacing:.08em}
+  @media (max-width:1040px){
+    body{grid-template-columns:1fr}
+    .rail,.side{border:0;border-top:1px solid var(--line)}
+  }
+</style>
+</head>
+<body>
+  <nav class="rail">
+    <h2>最近</h2>
+    <ol>
+      <li class="now"><time>21:40</time>把《野外的信》读到第 4 页，夹了一枚书签</li>
+      <li><time>21:12</time>给薄荷浇了水，土还是湿的</li>
+      <li><time>20:58</time>在拼图上试了一次，没接上</li>
+      <li><time>20:31</time>把书架第二层重新排了一遍</li>
+    </ol>
+  </nav>
+
+  <main>
+    <header>
+      <h1>凯伦</h1>
+      <div class="state">连续模式 · 最近 8 轮</div>
+    </header>
+    <div class="thread">
+      <div class="say me"><div class="who">你</div><div class="body">刚才在干什么？</div></div>
+      <div class="say her"><div class="who">凯伦</div><div class="body">
+        在读《野外的信》，读到第 4 页；中间给薄荷浇过一次水。拼图试了一下没接上，就先放下了。</div></div>
+      <div class="say me"><div class="who">你</div><div class="body">它现在是不是有点涝？</div></div>
+      <div class="say her"><div class="who">凯伦</div><div class="body">
+        土还是湿的，我刚才那次浇得偏多。你说的是薄荷的话——我先不浇了，等土面干两厘米再看。</div></div>
+      <div class="say me"><div class="who">你</div><div class="body">帮我把 notes/brief.md 压成三条要点</div></div>
+      <div class="say her"><div class="who">凯伦</div><div class="body">
+        我手上正读到一半，现在接会打断。要不你先说个时间——十分钟后我来做，或者你现在就要，我先把书签夹好。</div>
+        <div class="quote">依据：正在读《野外的信》，不想中途断开</div></div>
+    </div>
+    <form onsubmit="return false">
+      <input placeholder="和她说点什么…" aria-label="输入">
+      <button>发送</button>
+    </form>
+  </main>
+
+  <aside class="side">
+    <section>
+      <h2>房间</h2>
+      <ul class="room">
+        <li><span>薄荷</span><em>湿度 2/5 · 土湿</em></li>
+        <li><span>野外的信</span><em>4 / 6 页</em></li>
+        <li><span>拼图</span><em>未完成</em></li>
+        <li><span>书架</span><em>已整理</em></li>
+      </ul>
+    </section>
+    <section>
+      <h2>状态</h2>
+      <div class="kv"><span>自主活动</span><b>关</b></div>
+      <div class="kv"><span>额度</span><b>可用 12 次</b></div>
+      <div class="kv"><span>外发</span><b>本句 + 最近对话</b></div>
+    </section>
+  </aside>
+
+  <div class="tag">方向稿 A「书桌」· 候选，未选定</div>
+</body>
+</html>
