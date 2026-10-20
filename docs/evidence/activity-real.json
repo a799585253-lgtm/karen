@@ -1,7 +1,7 @@
 {
   "artifact": "notes/work-summary.md",
   "project": {
-    "id": "prj-b9c1b7a2",
+    "id": "prj-74435e7a",
     "title": "整理工作资料",
     "status": "done",
     "stage": "verified",
@@ -15,7 +15,7 @@
             "path": "notes/work-summary.md",
             "bytes": 122
           },
-          "at": 1792524644.3791277
+          "at": 1792524813.7883556
         }
       ],
       "artifact_bytes": 121,
@@ -42,12 +42,12 @@
         "purpose": "activity_query",
         "topic": "实际近期活动",
         "reference": "current",
-        "focus": "询问对方刚才的行动",
+        "focus": "询问对方刚才的状态或做了什么",
         "need": "none",
         "owner": "unknown",
         "object_kind": "other",
         "visibility": "unknown",
-        "judge_focus": "询问对方刚才的行动",
+        "judge_focus": "询问对方刚才的状态或做了什么",
         "stance": "report_activity"
       },
       "decision": "grounded_activity：7 条公开记录",
@@ -57,8 +57,8 @@
       "attempts": 0,
       "quality": "grounded_activity",
       "activity_sources": [
-        "prj-bc242328",
-        "prj-b9c1b7a2"
+        "prj-dcf27cf9",
+        "prj-74435e7a"
       ],
       "quote_event": null,
       "quote_role": null
@@ -72,12 +72,12 @@
         "purpose": "activity_query",
         "topic": "工作资料整理",
         "reference": "current",
-        "focus": "确认工作资料是否由用户整理",
+        "focus": "确认工作资料是否是用户整理的",
         "need": "none",
         "owner": "unknown",
         "object_kind": "other",
         "visibility": "unknown",
-        "judge_focus": "确认工作资料是否由用户整理",
+        "judge_focus": "确认工作资料是否是用户整理的",
         "stance": "report_activity"
       },
       "decision": "grounded_activity：7 条公开记录",
@@ -87,21 +87,21 @@
       "attempts": 0,
       "quality": "grounded_activity",
       "activity_sources": [
-        "prj-b9c1b7a2"
+        "prj-74435e7a"
       ],
       "quote_event": null,
       "quote_role": null
     },
     {
       "q": "下一步想做什么？",
-      "reply": "我想先补上索引入口的空查询说明，然后再继续检查索引。",
+      "reply": "我想先补上索引入口的空查询说明，然后再继续检查索引。别的事情还没想好。",
       "intent": "question",
       "u": {
         "discourse": "question",
         "purpose": "autonomy_plan",
         "topic": "自己的下一步",
         "reference": "current",
-        "focus": "凯伦接下来的工作计划",
+        "focus": "凯伦下一步的工作计划",
         "need": "none",
         "owner": "unknown",
         "object_kind": "other",
@@ -109,11 +109,11 @@
         "owner_basis": "unknown",
         "visibility_basis": "unknown",
         "frame_is_proposal": true,
-        "judge_focus": "凯伦接下来的工作计划",
+        "judge_focus": "凯伦下一步的工作计划",
         "stance": "continue_project"
       },
       "decision": "continue_project：凯伦有进行中的项目：继续检查索引",
-      "raw": "我想先补上索引入口的空查询说明，然后再继续检查索引。",
+      "raw": "我想先补上索引入口的空查询说明，然后再继续检查索引。别的事情还没想好。",
       "reexpressed": "",
       "repair": "",
       "attempts": 0,
@@ -124,19 +124,19 @@
     },
     {
       "q": "你刚才说了什么？",
-      "reply": "我刚才说的是：“我想先补上索引入口的空查询说明，然后再继续检查索引。”",
+      "reply": "我刚才说的是：“我想先补上索引入口的空查询说明，然后再继续检查索引。别的事情还没想好。”",
       "intent": "chat",
       "u": {
         "discourse": "question",
         "purpose": "recall",
-        "topic": "她自己接下来想做什么",
+        "topic": "用户说的内容",
         "reference": "previous_statement",
-        "focus": "用户想了解凯伦刚才说了什么",
+        "focus": "用户刚才询问的内容",
         "need": "none",
         "owner": "unknown",
         "object_kind": "other",
         "visibility": "unknown",
-        "judge_focus": "用户想了解凯伦刚才说了什么",
+        "judge_focus": "用户刚才询问的内容",
         "stance": "grounded_quote"
       },
       "decision": "grounded_quote：按公开事件原样引用",
@@ -155,24 +155,24 @@
     "u": {
       "discourse": "question",
       "purpose": "activity_query",
-      "topic": "最近行动",
+      "topic": "最近对话",
       "reference": "current",
-      "focus": "凯伦刚才在做什么",
+      "focus": "询问凯伦刚才在做什么",
       "need": "none",
       "owner": "unknown",
       "object_kind": "other",
       "visibility": "unknown",
-      "judge_focus": "凯伦刚才在做什么",
+      "judge_focus": "询问凯伦刚才在做什么",
       "stance": "report_activity"
     },
     "activity_sources": [
-      "prj-bc242328",
-      "prj-b9c1b7a2"
+      "prj-dcf27cf9",
+      "prj-74435e7a"
     ],
     "facts": [
       {
         "kind": "project",
-        "source_project": "prj-bc242328",
+        "source_project": "prj-dcf27cf9",
         "status": "running",
         "title": "继续检查索引",
         "artifact": null,
@@ -183,12 +183,12 @@
         "receipts": [],
         "origin": "self",
         "version": 1,
-        "at": 1792524644.38356,
+        "at": 1792524813.7958772,
         "text": "正在做项目「继续检查索引」，下一步：补上索引入口的空查询说明"
       },
       {
         "kind": "project",
-        "source_project": "prj-b9c1b7a2",
+        "source_project": "prj-74435e7a",
         "status": "done",
         "title": "整理工作资料",
         "artifact": "notes/work-summary.md",
@@ -202,12 +202,12 @@
               "path": "notes/work-summary.md",
               "bytes": 122
             },
-            "at": 1792524644.3791277
+            "at": 1792524813.7883556
           }
         ],
         "origin": "self",
         "version": 1,
-        "at": 1792524644.3736076,
+        "at": 1792524813.7822492,
         "text": "已完成项目「整理工作资料」，工件 notes/work-summary.md"
       }
     ]
