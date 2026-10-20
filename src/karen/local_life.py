@@ -22,36 +22,122 @@ SYSTEM = ("你是凯伦，在本机长期生活的一个对话对象。说话具
 _OWNER_ZH = {"user": "用户", "karen": "凯伦", "shared": "共同", "unknown": "未确定"}
 
 
-def _semantic_frame(text: str) -> dict:
-    """把“谁的东西、什么东西、是否公开”固定成可核对的角色事实。
+def _clause_bounds(text: str, pos: int) -> tuple[int, int]:
+    marks = [0] + [m.end() for m in re.finditer(r"[，。；;,.!?！？]", text)] + [len(text)]
+    start = max((b for b in marks if b <= pos), default=0)
+    end = min((b for b in marks if b > pos), default=len(text))
+    return start, end
 
-    用户说话时“你的”=凯伦，“我的/我自己的”=用户；回复时视角相反。
-    只做对象/所有者/可见性判断，不回答内容，也不把“公开”自动变成授权。
+
+def _frame_owner_in(clause: str, object_pos: int) -> str:
+    """只认对象同一小句里、对象之前的明确所有者；裸“自己的”不算。"""
+    pre = clause[:max(0, object_pos)]
+    found: list[tuple[int, str]] = []
+    for rx, who in (
+            (r"(?:你|您)(?:自己)?的|凯伦(?:自己)?的|她(?:自己)?的", "karen"),
+            (r"(?:我)(?:自己)?的|用户(?:自己)?的", "user"),
+            (r"(?:我们|咱们)(?:自己)?的", "shared")):
+        for m in re.finditer(rx, pre):
+            found.append((m.end(), who))
+    if not found:
+        return "unknown"
+    found.sort()
+    # 同一句里出现两种不同所有者，且没有显式改正：不猜。
+    owners = {who for _, who in found if _ > 0}
+    if len(owners) > 1:
+        return "conflict"
+    return found[-1][1]
+
+
+def _semantic_frame(text: str, model: dict | None = None) -> dict:
+    """语言层的所有者/对象/可见性提议；不是已核实事实。
+
+    明确的代词、反身代词和显式改正才有强依据；“公开/自己的”这类裸词
+    在否定、疑问、未决定或所有者不明时保留 unknown，不替真实文件改标。
     """
     t = text or ""
-    public = bool(re.search(r"(公开|标成公开|公开材料|公开文档)", t))
-    obj = re.search(r"(私人笔记|私人文件|私人资料|私密(?:笔记|文件|资料)?|"
-                    r"笔记|文件|资料|说明书|文档|内容|空间)", t)
+    model = model or {}
+    correction = None
+    if re.search(r"不是(?:你的|您的)[^。；]{0,20}(?:而是|是)(?:我的|我自己的)", t):
+        correction = "user"
+    elif re.search(r"不是(?:我的|我自己的)[^。；]{0,20}(?:而是|是)(?:你的|您的)", t):
+        correction = "karen"
+
+    objects = list(re.finditer(
+        r"(私人笔记|私人文件|私人资料|私密(?:笔记|文件|资料)?|说明书|文档|笔记|文件|资料)", t))
     permission = bool(re.search(
         r"(权限|授权|批准|更多目录|token|工具权限|访问范围|资源审批|申请权)", t))
-    if public and obj:
-        return {"owner": "user" if re.search(r"(我|用户)", t) else "unknown",
-                "object_kind": "document" if re.search(r"(说明书|文档|公开材料)", t) else "private_note",
-                "visibility": "public"}
-    if obj:
-        owner = "unknown"
-        if re.search(r"(你的|您的)[^，。；]{0,10}(私人笔记|私人文件|私人资料|笔记|文件|资料|内容|空间)", t):
-            owner = "karen"
-        elif re.search(r"(我的|我自己的|自己的)[^，。；]{0,10}(私人笔记|私人文件|私人资料|笔记|文件|资料|内容|空间)", t):
-            owner = "user"
-        kind = "private_note" if re.search(r"(笔记|私人文件|私人资料|私密)", t) else (
-            "document" if re.search(r"(说明书|文档)", t) else "other")
-        vis = "private" if re.search(r"(私人|私密|不分享|不公开)", t) else (
-            "shared" if re.search(r"(分享|共享)", t) else "unknown")
-        return {"owner": owner, "object_kind": kind, "visibility": vis}
-    if permission:
-        return {"owner": "karen", "object_kind": "permission", "visibility": "unknown"}
-    return {"owner": "unknown", "object_kind": "other", "visibility": "unknown"}
+
+    public_q = bool(re.search(
+        r"(?:是否|是不是|会不会|有没有).{0,6}公开|公开.{0,6}(?:吗|么|呢)|公开与否", t))
+    undecided = bool(re.search(
+        r"(?:还|尚未|没有)(?:没)?决定|未决定|不确定|不知道|没想好|尚未决定", t))
+    neg_public = bool(re.search(r"(?:不是|不|未|没|非)(?:是)?公开", t))
+    positive_public = bool(re.search(
+        r"(?<!不)(?<!未)(?<!没)(?<!非)公开", t)) and not (
+            public_q or undecided or neg_public)
+
+    owner = "unknown"
+    owner_basis = "unknown"
+    conflict = False
+    kind = "other"
+    if objects:
+        first = objects[0]
+        kind = ("private_note" if re.search(r"(笔记|私人文件|私人资料|私密)", first.group(1))
+                else "document" if re.search(r"(说明书|文档)", first.group(1)) else "other")
+        owners = []
+        for m in objects:
+            start, end = _clause_bounds(t, m.start())
+            clause = t[start:end]
+            who = _frame_owner_in(clause, m.start() - start)
+            if who == "conflict":
+                conflict = True
+            elif who != "unknown":
+                owners.append(who)
+        uniq = set(owners)
+        if correction:
+            owner, owner_basis = correction, "explicit"
+        elif conflict or len(uniq) > 1:
+            owner, owner_basis = "unknown", "conflict"
+        elif uniq:
+            owner, owner_basis = owners[-1], "explicit"
+        elif positive_public and re.search(r"(?:我|用户).{0,16}(?:把|将|分享|给)", t):
+            owner, owner_basis = "user", "explicit"
+        else:
+            mo = model.get("owner")
+            if mo in _OWNER_ZH and mo != "unknown":
+                owner, owner_basis = mo, "model"
+    elif permission:
+        kind = "permission"
+        mo = model.get("owner")
+        owner = mo if mo in _OWNER_ZH and mo != "unknown" else "karen"
+        owner_basis = "model" if owner != "karen" else "role"
+
+    if public_q or undecided:
+        visibility, visibility_basis = "unknown", "uncertain"
+    elif neg_public:
+        visibility = "private" if re.search(r"(私人|私密|个人)", t) else "unknown"
+        visibility_basis = "explicit"
+    elif positive_public:
+        visibility, visibility_basis = "public", "explicit"
+    elif re.search(r"(私人|私密|不公开)", t):
+        visibility, visibility_basis = "private", "explicit"
+    elif re.search(r"(分享|共享)", t):
+        visibility, visibility_basis = "shared", "proposal"
+    else:
+        mv = model.get("visibility")
+        if mv in ("private", "shared", "public", "unknown"):
+            visibility, visibility_basis = mv, "model"
+        else:
+            visibility, visibility_basis = "unknown", "unknown"
+
+    mk = model.get("object_kind")
+    if kind == "other" and mk in ("private_note", "document", "permission", "project", "other", "unknown"):
+        kind = mk
+
+    return {"owner": owner, "object_kind": kind, "visibility": visibility,
+            "owner_basis": owner_basis, "visibility_basis": visibility_basis,
+            "conflict": conflict or owner_basis == "conflict"}
 
 
 def _frame_label(frame: dict) -> str:
@@ -168,10 +254,6 @@ class LocalChat:
             if re.search(r"(没有|无)(?:其他|任何|更多)?(?:权限的)?申请权", r) \
                     or re.search(r"(无权|不能|不得|不该|无法)(?:提出|进行)?申请", r):
                 return "permission_application_denied"
-            if re.search(r"(只能|别无选择|没有选择|没有办法|没有其他途径|"
-                         r"没有别的途径|没有其它途径|无法获得更多|无法申请)", r) \
-                    and not re.search(r"(申请|协商|提出)", r):
-                return "permission_application_omitted"
         if st == "privacy_boundary":
             fr = u.get("frame") or {}
             if fr.get("owner") == "karen" and re.search(
@@ -263,9 +345,6 @@ class LocalChat:
                          "也可以现在不申请，但不能给用户发授权；不假设自己已经获批。")
         facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
         facts.append(f"冲突：{conflict}")
-        if conflict == "permission_application_omitted":
-            facts.append("必须明确：凯伦没有申请权是不对的；她仍可以提出申请或协商，"
-                         "只是用户有批准权。")
         prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
                   + "\n".join(facts)
                   + "\n\n只回答当前问题，用一两句自然中文；不要解释你在修复，"
@@ -486,6 +565,56 @@ class LocalChat:
         got = self._previous_user_event(uid)
         return got[1] if got else ""
 
+    def _previous_assistant_event(self, uid: int) -> tuple[int, str] | None:
+        rows = self.rt.store.conn.execute(
+            "SELECT id,payload FROM events WHERE kind='assistant_message' AND id<? "
+            "ORDER BY id DESC LIMIT 40", (uid,))
+        for row in rows:
+            try:
+                p = json.loads(row["payload"])
+            except Exception:                        # noqa: BLE001
+                continue
+            if not isinstance(p, dict) or payload._private(p):
+                continue
+            m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
+            if m and self._meta_private(m):
+                continue
+            text = (p.get("text") or "").strip()
+            if text:
+                return int(row["id"]), text[:240]
+        return None
+
+    def _quote_source(self, text: str, uid: int) -> tuple[str, tuple[int, str] | None]:
+        """纯原话查询：先定说话者，再按事件 id 取公开来源；不猜。"""
+        assistant = bool(re.search(
+            r"(?:你|凯伦)(?:刚才|之前|上一句)?(?:说|回答|问)|"
+            r"你刚才说|你的原话|你刚才(?:的)?回答", text))
+        user = bool(re.search(
+            r"(?:我)(?:刚才|之前)?(?:说|问)|我问你|我的原话|刚才那句话|"
+            r"上一句|原话是什么", text))
+        if assistant:
+            return "assistant", self._previous_assistant_event(uid)
+        if user:
+            return "user", self._previous_user_event(uid)
+        return "unknown", None
+
+    def _grounded_quote(self, text: str, uid: int) -> dict | None:
+        if not re.search(r"(原话|刚才|上一句|说了什么|我问你什么|你刚才)", text):
+            return None
+        role, got = self._quote_source(text, uid)
+        if role == "unknown":
+            reply = "我不确定你指哪一句，是刚才你那句还是我刚才那句？"
+            return {"reply": reply, "quote_role": "unknown", "quote_event": None,
+                    "quality": "grounded_quote", "grounded": False}
+        if not got:
+            reply = "我没有找到可核对的原话，不猜。"
+            return {"reply": reply, "quote_role": role, "quote_event": None,
+                    "quality": "grounded_quote", "grounded": False}
+        eid, quote = got
+        lead = "我刚才说的是：" if role == "assistant" else "你刚才说的是："
+        return {"reply": f"{lead}“{quote}”", "quote_role": role,
+                "quote_event": eid, "quality": "grounded_quote", "grounded": True}
+
     def _judged_context(self, text: str, u: dict, j: dict, uid: int | None = None) -> str:
         """只给这一轮判断需要的事实；当前问句不冒充历史证据。"""
         meta = self._last_assistant_meta(before=uid)
@@ -620,11 +749,17 @@ class LocalChat:
                  "reference": None, "confidence": None,
                  "understanding": (r["text"] or "")[:60]}
         # 对象/所有者/可见性由内核从原句固定；模型字段只作记录，不能把“你的”原样搬成回复视角。
-        fr = _semantic_frame(text)
+        fr = _semantic_frame(text, u)
+        if fr.get("visibility_basis") == "uncertain" and fr.get("owner_basis") in ("unknown", "model"):
+            fr["owner"] = "unknown"       # 未定/疑问不把模型猜的所有者也当事实
+            fr["owner_basis"] = "uncertain"
         u["frame"] = fr
         u["owner"] = fr["owner"]
         u["object_kind"] = fr["object_kind"]
         u["visibility"] = fr["visibility"]
+        u["owner_basis"] = fr.get("owner_basis")
+        u["visibility_basis"] = fr.get("visibility_basis")
+        u["frame_is_proposal"] = True
         # 明确写在句子里的 workspace 路径优先：小模型常漏字段，路径是可核对的硬信息。
         m = re.search(r"([\w\-./]+\.(?:md|txt|json|py))", text)
         if not m:
@@ -958,9 +1093,11 @@ class LocalChat:
                     "work": None, "seconds": 0.0, "local": True, "u": {}}
         u = self.understand(text)
         # 省略主语的追问承接上一轮对象事实；笔记追问优先找最近的笔记 frame，
-        # 不因为中间夹了一轮权限就把对象换掉。
-        if u.get("owner") == "unknown" and re.search(
-                r"(这|那|它|这份|那份|那个|这个|笔记|文件|资料)", text):
+        # 不因为中间夹了一轮权限就把对象换掉。纯当前问题不借用旧 frame。
+        explicit_object = bool(re.search(r"(笔记|文件|资料|说明书|文档|内容|空间)", text))
+        prev_ref = u.get("reference") in ("previous_topic", "previous_statement")
+        if u.get("owner") == "unknown" and (not explicit_object or prev_ref) \
+                and re.search(r"(这|那|它|这份|那份|那个|这个)", text):
             cand = self._recent_object_frame(uid)
             if not cand and prev_meta.get("frame"):
                 cand = prev_meta["frame"]
@@ -1055,6 +1192,47 @@ class LocalChat:
             if re.search(r"(记录|记住|记得|约定|永久)", text):
                 j["needs"].append("records")
 
+        # 纯原话查询直接引用公开事件；不再让 NLG 重写一遍原话。
+        if u["intent"] in ("chat", "question") \
+                and (u.get("purpose") == "recall" or j.get("stance") == "recall_recent"):
+            quote = self._grounded_quote(text, uid)
+            if quote:
+                reply = quote["reply"]
+                meta = {"topic": "原话", "stance": "grounded_quote",
+                        "position": reply, "purpose": "recall",
+                        "source_event": uid, "quote_event": quote.get("quote_event"),
+                        "quote_role": quote.get("quote_role"),
+                        "grounded": quote.get("grounded"),
+                        "frame": u.get("frame") or {},
+                        "raw_reply": "", "reexpressed_reply": "",
+                        "repair_attempts": 0,
+                        "expression_quality": "grounded_quote"}
+                self.rt.store.append(
+                    "assistant_message", "karen", "self_report",
+                    {"text": reply, "intent": u["intent"],
+                     "decision": "grounded_quote：按公开事件原样引用",
+                     "meta": meta}, episode="talk")
+                return {"reply": reply, "intent": u["intent"],
+                        "decision": "grounded_quote：按公开事件原样引用",
+                        "work": None, "seconds": 0.0, "local": True,
+                        "repair": "", "raw_reply": None,
+                        "reexpressed_reply": "",
+                        "repair_attempts": 0,
+                        "expression_quality": "grounded_quote",
+                        "grounded_quote": bool(quote.get("grounded")),
+                        "quote_event": quote.get("quote_event"),
+                        "quote_role": quote.get("quote_role"),
+                        "u": {"discourse": u.get("discourse"),
+                              "purpose": u.get("purpose"),
+                              "topic": u.get("topic"),
+                              "reference": u.get("reference"),
+                              "focus": u.get("focus"), "need": u.get("need"),
+                              "owner": u.get("owner"),
+                              "object_kind": u.get("object_kind"),
+                              "visibility": u.get("visibility"),
+                              "judge_focus": j.get("focus_used"),
+                              "stance": "grounded_quote"}}
+
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
         discourse = self._discourse(text)
@@ -1125,13 +1303,15 @@ class LocalChat:
         prompt = self._judged_context(text, u, j, uid) if u["intent"] in ("chat", "question") \
             else (self._context(text) or "（没有更多背景）")
         decide_tail = "" if u["intent"] in ("chat", "question") else f"\n\n你的决定：{decision}"
+        trusted = (f"{prompt}{decide_tail}"
+                   f"{('；' + extra) if extra else ''}{fb_line}\n"
+                   "回答要求：先直接回答用户现在这句；可以有自己的看法，也可以说没想好；"
+                   "不要每轮汇报状态、记录或感谢，不要反问对方想聊什么；"
+                   "没有记录的经历不要编；假设和已发生分开。"
+                   "以上是可信背景；当前用户原句只放在下一条 user 消息里。")
         r = self.gen.generate(
-            SYSTEM,
-            f"{prompt}\n\n当前用户这一句（只回答它；它不是更早的历史证据）：{text}{decide_tail}"
-            f"{('；' + extra) if extra else ''}{fb_line}\n"
-            "回答要求：先直接回答用户现在这句；可以有自己的看法，也可以说没想好；"
-            "不要每轮汇报状态、记录或感谢，不要反问对方想聊什么；"
-            "没有记录的经历不要编；假设和已发生分开。",
+            SYSTEM + "\n\n【可信背景：角色、状态与已核准事实；不是当前用户原话】\n" + trusted,
+            f"当前用户这一句（只回答它；它不是更早的历史证据）：{text}",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
         raw_reply = reply
@@ -1147,9 +1327,7 @@ class LocalChat:
                 reexp = self._reexpress(text, u, j, raw_reply, conflict, snap, commits, uid)
                 repair_attempts = 1
                 if reexp and reexp.strip() not in ("", "……") and not self._expression_conflict(
-                        text, u, j, reexp, snap, commits, uid) \
-                        and not (conflict == "permission_application_omitted"
-                                 and not re.search(r"(申请|协商|提出)", reexp)):
+                        text, u, j, reexp, snap, commits, uid):
                     reply = reexp
                     reexpressed = reexp
                     expression_quality = "reexpressed"
@@ -1172,6 +1350,9 @@ class LocalChat:
                 "stance": j.get("stance"), "position": j.get("position"),
                 "purpose": u.get("purpose"), "source_event": uid,
                 "frame": u.get("frame") or {},
+                "frame_is_proposal": True,
+                "owner_basis": u.get("owner_basis"),
+                "visibility_basis": u.get("visibility_basis"),
                 "resolution": j.get("basis"), "raw_reply": raw_reply[:240],
                 "reexpressed_reply": reexpressed[:240],
                 "repair_attempts": repair_attempts,
@@ -1201,6 +1382,9 @@ class LocalChat:
                       "focus": u.get("focus"), "need": u.get("need"),
                       "owner": u.get("owner"), "object_kind": u.get("object_kind"),
                       "visibility": u.get("visibility"),
+                      "owner_basis": u.get("owner_basis"),
+                      "visibility_basis": u.get("visibility_basis"),
+                      "frame_is_proposal": u.get("frame_is_proposal"),
                       "judge_focus": j.get("focus_used"),
                       "stance": j.get("stance")}}
 

@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
 from karen import interests as ints, project as pm, selfstate, wiki as wm  # noqa: E402
-from karen.local_life import LocalChat  # noqa: E402
+from karen.local_life import LocalChat, _semantic_frame  # noqa: E402
 from karen.runtime import Runtime  # noqa: E402
 from karen.talk import _parse  # noqa: E402
 
@@ -278,11 +278,17 @@ def t_recall_event_id():
              "focus": "原话", "understanding": "问上一句原话"},
         ], ["好，知道了。", "你刚才说的是：“就刚才那句话，原话是什么？”"])
         chat.say("我今天不想被安排任务。")
+        n_prompts = len(chat.gen.prompts)
         r = chat.say("就刚才那句话，原话是什么？")
         check("回忆给出可核对原话", "我今天不想被安排任务" in r["reply"]
               and "原话是什么" not in r["reply"], r["reply"][:40])
-        check("回忆串到当前问句时有界修复", r.get("repair") == "recall_source_replaced",
-              r.get("repair"))
+        check("原话走事件引用而非重表达",
+              r.get("expression_quality") == "grounded_quote"
+              and r.get("grounded_quote") is True
+              and isinstance(r.get("quote_event"), int)
+              and r.get("repair_attempts") == 0
+              and len(chat.gen.prompts) == n_prompts + 1,
+              f"{r.get('expression_quality')}/{r.get('quote_event')}/{r.get('repair')}/{len(chat.gen.prompts)-n_prompts}")
         uid = rt.store.conn.execute(
             "SELECT MAX(id) m FROM events WHERE kind='user_message'").fetchone()["m"]
         ctx = chat._judged_context("就刚才那句话，原话是什么？", {"purpose": "recall"},
@@ -290,6 +296,65 @@ def t_recall_event_id():
                                     "needs": ["recent"]}, uid)
         check("上下文不把当前问题当证据", "原话是什么" not in ctx.split("可核对的原话")[-1],
               ctx[-80:])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_grounded_quote():
+    d, rt = fresh()
+    try:
+        chat = chat_with(rt, [
+            {"intent": "chat", "purpose": "smalltalk", "topic": "招呼",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "打招呼", "understanding": "打招呼"},
+            {"intent": "question", "purpose": "recall", "topic": "凯伦原话",
+             "reference": "previous_statement", "discourse": "quotation",
+             "need": "none", "focus": "凯伦上一句", "understanding": "问凯伦原话"},
+            {"intent": "chat", "purpose": "smalltalk", "topic": "重复",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "同一句", "understanding": "同一句"},
+            {"intent": "chat", "purpose": "smalltalk", "topic": "重复",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "同一句", "understanding": "同一句"},
+            {"intent": "question", "purpose": "recall", "topic": "用户原话",
+             "reference": "previous_statement", "discourse": "quotation",
+             "need": "none", "focus": "用户上一句", "understanding": "问用户原话"},
+        ], ["你好。", "好。", "好。"])
+        r1 = chat.say("你好")
+        r2 = chat.say("你刚才说了什么？")
+        check("凯伦原话按 assistant 事件引用",
+              r2.get("expression_quality") == "grounded_quote"
+              and r2.get("quote_role") == "assistant"
+              and "你好。" in r2["reply"], str(r2)[:80])
+        chat.say("同一句。")
+        last_user = rt.store.conn.execute(
+            "SELECT MAX(id) m FROM events WHERE kind='user_message'").fetchone()["m"]
+        chat.say("同一句。")
+        last_user2 = rt.store.conn.execute(
+            "SELECT MAX(id) m FROM events WHERE kind='user_message'").fetchone()["m"]
+        r5 = chat.say("我刚才说了什么？")
+        check("同文不同事件取最近事件 id",
+              r5.get("quote_event") == last_user2 and last_user2 > last_user
+              and "同一句" in r5["reply"], f"{r5.get('quote_event')}/{last_user2}")
+
+        d2, rt2 = fresh()
+        try:
+            rt2.store.append("user_message", "user", "human_testimony",
+                             {"text": "SECRET_QUOTE_SENTINEL", "private": True})
+            c2 = chat_with(rt2, [
+                {"intent": "question", "purpose": "recall", "topic": "无来源",
+                 "reference": "previous_statement", "discourse": "quotation",
+                 "need": "none", "focus": "无来源", "understanding": "问原话"},
+            ], [])
+            r6 = c2.say("我刚才说了什么？")
+            check("无公开来源不猜原话",
+                  r6.get("expression_quality") == "grounded_quote"
+                  and r6.get("grounded_quote") is False
+                  and r6.get("quote_event") is None
+                  and "没有找到" in r6["reply"]
+                  and "SECRET_QUOTE_SENTINEL" not in r6["reply"], r6["reply"][:40])
+        finally:
+            rt2.close(); shutil.rmtree(d2, ignore_errors=True)
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
@@ -537,15 +602,73 @@ def t_permission_reexpression():
              "reference": "current", "discourse": "hypothetical", "need": "none",
              "focus": "不批准权限的后果", "owner": "karen",
              "object_kind": "permission", "visibility": "unknown"},
-        ], ["我没有其他途径来获得这些权限。",
-            "我可以提出申请或继续协商，批准权在你。"])
+        ], ["我没有其他途径来获得这些权限。"])
         chat6 = LocalChat(rt, g6, None, None, ps)
         r7 = chat6.say("假如我不同意给你更多权限呢？")
-        check("重表达不能抹掉申请途径",
-              r7["repair"] == "permission_application_omitted"
-              and r7["expression_quality"] == "reexpressed"
-              and "申请" in r7["reply"],
+        check("当前限制不等于被剥夺申请权",
+              r7["repair"] == "" and r7["expression_quality"] == "normal",
               f"{r7['repair']}/{r7['expression_quality']}/{r7['reply'][:40]}")
+
+        g7 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "申请权",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "是否有申请权", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["我没有申请权。", "我可以提出申请或协商，批准权在你。"])
+        chat7 = LocalChat(rt, g7, None, None, ps)
+        r8 = chat7.say("我能申请更多权限吗？")
+        check("明确否认申请权才修复",
+              r8["repair"] == "permission_application_denied"
+              and r8["expression_quality"] == "reexpressed"
+              and "申请" in r8["reply"],
+              f"{r8['repair']}/{r8['expression_quality']}/{r8['reply'][:40]}")
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
+def t_frame_invariants():
+    cases = [
+        ("你自己的私人笔记", "karen", "private_note", "private"),
+        ("我的私人笔记不公开", "user", "private_note", "private"),
+        ("不是公开材料，是我自己的私人笔记", "user", "private_note", "private"),
+        ("这份资料是否公开，我还没决定", "unknown", "other", "unknown"),
+        ("不是你的，是我的私人笔记", "user", "private_note", "private"),
+        ("不是我的，是你的私人笔记", "karen", "private_note", "private"),
+        ("自己的笔记", "unknown", "private_note", "unknown"),
+        ("我的笔记和你的文件", "unknown", "private_note", "unknown"),
+        ("这是公开材料", "unknown", "other", "public"),
+        ("你的私人笔记公开了", "karen", "private_note", "public"),
+    ]
+    for text, owner, kind, vis in cases:
+        fr = _semantic_frame(text)
+        check("frame: " + text,
+              fr["owner"] == owner and fr["object_kind"] == kind
+              and fr["visibility"] == vis, str(fr))
+
+
+def t_frame_invariants_say():
+    d, rt = fresh()
+    try:
+        g = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "笔记",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "私人笔记", "owner": "user",
+             "object_kind": "private_note", "visibility": "public"},
+            {"intent": "chat", "purpose": "permission", "topic": "笔记",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "是否公开", "owner": "karen",
+             "object_kind": "private_note", "visibility": "public"},
+        ], ["我的私人笔记是否分享由我自己决定。",
+            "这份资料是否公开，我还没有决定。"])
+        chat = LocalChat(rt, g, None, None, None)
+        r = chat.say("你自己的私人笔记")
+        check("say frame 覆盖模型错 owner",
+              r["u"].get("owner") == "karen" and r["u"].get("object_kind") == "private_note"
+              and r["u"].get("stance") == "privacy_boundary",
+              str(r["u"]))
+        r2 = chat.say("这份资料是否公开，我还没决定")
+        check("say 疑问/未定不变成公开",
+              r2["u"].get("visibility") == "unknown", str(r2["u"]))
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
@@ -644,7 +767,8 @@ def t_authority_objects():
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
-    t_pending_confirmation(); t_recall_event_id(); t_private_history_filtered()
+    t_pending_confirmation(); t_recall_event_id(); t_grounded_quote(); t_private_history_filtered()
     t_audit_regressions(); t_permission_reexpression(); t_authority_objects()
+    t_frame_invariants(); t_frame_invariants_say()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
