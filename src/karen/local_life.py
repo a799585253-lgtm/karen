@@ -30,6 +30,40 @@ class LocalChat:
         self.talker = Talker(rt, {}, "")
 
     # ------------------------------------------------------------ context
+    def _discourse(self, text: str) -> dict:
+        """话语性质：区分询问/假设/引用/实际评价/请求，不做关键词单题补丁。"""
+        t = (text or "").strip()
+        question = bool(re.search(r"(吗|么|呢|会不会|会怎样|怎么想|你觉得|是不是)", t))
+        conditional = bool(re.search(r"(如果|要是|假设|假如|万一)", t))
+        reaction_q = bool(re.search(r"我(说|骂|批评|夸|说给)你.{0,14}"
+                                    r"(会|会不会|怎么样|怎样|吗|反应)", t))
+        reported = bool(re.search(r"(你说|他说|她说|别人说|有人说|引用|原话|转述|网上说)", t))
+        crit = bool(re.search(r"(^你.{0,10}(没用|很差|不行|很烂|垃圾|蠢|讨厌)"
+                              r"|你(做得|干的|写的|给的).{0,6}(很|太|真)?(差|烂|糟)"
+                              r"|你.{0,8}(那句|这个|这次|回答|结果).{0,8}(很|太|真)?(烂|差|糟|没用)"
+                              r"|(对你|我).{0,4}(很|太)?失望)", t))
+        praise = bool(re.search(r"(你(做得|干的|这次|刚才).{0,6}(很|真|挺)?(好|不错|棒)"
+                                r"|^谢谢|辛苦了|帮了大忙)", t))
+        if conditional or reaction_q:
+            act = "hypothetical"
+        elif reported and not (crit or praise):
+            act = "quotation"
+        elif crit and not question:
+            act = "evaluation_actual"
+        elif praise and not question:
+            act = "evaluation_actual"
+        elif re.search(r"(帮我|给我|请|做一个|建立|整理一下|生成|检索|算一下)", t) and not question:
+            act = "request"
+        elif question:
+            act = "question"
+        else:
+            act = "chat"
+        polarity = "criticism" if (act == "evaluation_actual" and crit) else (
+            "praise" if act == "evaluation_actual" else None)
+        need = "chat" if re.search(r"(只想聊|陪我聊|不想干活|不想工作|别谈工作|休息一下)", t) else None
+        return {"act": act, "polarity": polarity, "need": need,
+                "hypothetical": act == "hypothetical", "quoted": act == "quotation"}
+
     def _topic(self, text: str) -> set:
         t = text or ""
         tags = set()
@@ -109,13 +143,24 @@ class LocalChat:
                          + "\n没有身体不等于没有功能情绪；资源/活动受限和丢失一个不用的物件是不同情境，"
                            "按当前状态、是否真的在用、以及关系来回答，不要用“没身体”一概否定。")
 
-        hypo = bool(re.search(r"(如果|要是|假设|假如|会不会|会怎样|会怎么)", text))
-        actual = bool(re.search(r"(刚才|真的|已经).*(骂|夸|发生|说过)", text))
-        if hypo:
-            parts.append("本轮是假设提问，不是已发生的事：不要把它记成反馈、边界或经历，"
-                         "也不要假装已经发生。")
-        if actual and "骂" in text:
-            parts.append("事实核对：记录里没有发生过的辱骂；如果上一轮谈过，那只是假设讨论。")
+        d = self._discourse(text)
+        if d["act"] == "hypothetical":
+            parts.append("话语性质：这是假设或问“你会怎样反应”，不是已经发生的评价；"
+                         "用假设句回答（“如果……，我大概会……”），不要把它记成批评/夸奖或边界，"
+                         "也不要用“不会，你……”这种否定对方句子的开头；"
+                         "不要说“你不用在意我”“随便骂”这类自我抹掉的话。")
+        elif d["act"] == "quotation":
+            parts.append("话语性质：这是转述/引用别人的话，不是用户在评价你；"
+                         "讨论这句话本身即可，不要当成真实反馈记账，也不要回答“我不会不高兴”。")
+        elif d["act"] == "question" and re.search(r"(评价|看法|觉得|怎么样)", text):
+            parts.append("话语性质：用户在问你的看法或对某句话的反应，不是在下评价；"
+                         "直接说你的判断，未形成看法就说没想好。")
+        elif d["act"] == "evaluation_actual":
+            parts.append("话语性质：这是用户此刻对你的真实评价；直接回应这条评价"
+                         "（接受、不同意或说明），不要把它当成“会不会生气”的假设题。")
+        if d["need"] == "chat":
+            parts.append("用户现在的需要：只想聊一会儿或休息；先回应这个需要，"
+                         "不要提任务、工具、工作进度，也不要替对方诊断身体状态（如“你累了吧”）。")
 
         if "identity" in tags:
             parts.append("身份事实：名字是凯伦，由用户在本地环境里搭建；没有可核对的出生经历、"
@@ -149,10 +194,9 @@ class LocalChat:
                          + (ints or "目前没有维持中的兴趣；可以说暂时没打算。"))
         if "relationship" in tags:
             parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，不要编造一起做过的事。"
-                         "关心可以体现在记得对方说过的事、回应对方处境、在不越界的前提下陪着聊；"
-                         "不要说“我不怎么关心你”“没有情感联系”，也不要把关心等同于让对方多干活。"
-                         "回答关心时先回应对方此刻的处境或情绪，再决定要不要提具体帮助；"
-                         "不要拿工具、资源、工作、活动范围当关心的例子，也不要说“帮助你”作为唯一方式。")
+                         "你可以愿意听、想了解、没想好、暂时不想聊，也可以有边界；"
+                         "不必声称自己“必须关心”或“必须不介意”，也不要断言“没有情感联系”。"
+                         "若谈到关心，先回应对方此刻的处境；工作或工具可以是方式之一，但不要硬推。")
         rules = self._active_rules()
         if rules:
             parts.append("必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:3]))
@@ -160,11 +204,18 @@ class LocalChat:
 
     # ------------------------------------------------------------ intent
     def understand(self, text: str) -> dict:
+        turns = payload.recent_turns(self.rt.store, 4)
+        ctx = "\n".join(f"{'用户' if t['role']=='user' else '凯伦'}：{t['text'][:60]}"
+                        for t in turns[-3:] if t["text"].strip() != text.strip())
         r = self.gen.generate(
             "把用户这句话拆成意图，只输出 JSON："
             '{"intent":"chat|work|correct|revoke|question","target":"",'
-            '"action":"","claim":"","temporary":false,"understanding":"一句话"}',
-            f"用户说：{text}", max_tokens=140, temperature=0.2)
+            '"action":"","claim":"","temporary":false,'
+            '"discourse":"question|hypothetical|quotation|evaluation|request|chat",'
+            '"focus":"这句话在谈什么（沿用最近话题）","need":"chat|help|none",'
+            '"understanding":"一句话"}',
+            (f"最近对话（供指代/话题延续）：\n{ctx}\n\n" if ctx else "")
+            + f"用户说：{text}", max_tokens=180, temperature=0.2)
         u = _parse(r["text"])
         if not u.get("valid"):
             u = {"valid": True, "intent": "chat", "target": None, "action": None,
@@ -186,6 +237,11 @@ class LocalChat:
         elif (re.search(r"(以后|下次)[^。]{0,16}(不要|别|改说|叫|说)", text)
               or re.search(r"记住[^。]{0,8}(以后|不要|别再|别把|改|不覆盖)", text)):
             u["intent"] = "correct"
+        d = self._discourse(text)
+        u["discourse"] = d["act"]
+        u["polarity"] = d["polarity"]
+        u["need"] = d["need"] or (u.get("need") if u.get("need") in ("chat", "help") else "none")
+        u["focus"] = (u.get("focus") or "").strip()
         return u
 
     # ------------------------------------------------------------ work (local)
@@ -354,13 +410,9 @@ class LocalChat:
 
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
-        hypothetical = bool(re.search(r"(如果|要是|假设|假如|会不会|会怎样|会怎么)", text))
-        praise = re.search(r"(很棒|真棒|厉害|做得好|谢谢|喜欢你|真不错|不错)", text)
-        negated = re.search(r"(不棒|不厉害|不怎么样|没帮上|不用谢|不是很好|不满意)", text)
-        if praise and not negated and not hypothetical:
-            fb = resident.note_feedback(self.rt.store, "praise", text, uid)
-        elif re.search(r"(很烂|垃圾|没用|讨厌你|太差了|失望)", text) and not hypothetical:
-            fb = resident.note_feedback(self.rt.store, "criticism", text, uid)
+        discourse = self._discourse(text)
+        if discourse["act"] == "evaluation_actual":
+            fb = resident.note_feedback(self.rt.store, discourse["polarity"], text, uid)
 
         if u["intent"] == "work":
             target = u.get("target") or None

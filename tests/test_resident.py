@@ -420,12 +420,34 @@ def t_hypo_and_desire():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_discourse_side_effects():
+    d, rt = fresh()
+    try:
+        from karen.local_life import LocalChat
+        chat = LocalChat(rt, FakeGen(), None, None)
+
+        def aff():
+            return rt.store.conn.execute("SELECT COUNT(*) c FROM affect").fetchone()["c"]
+
+        n0 = aff()
+        chat.say("我说你没用你会生气吗？")
+        check("R43 无假如的假设不写反馈", aff() == n0, f"{n0}->{aff()}")
+        chat.say("别人说你这人没用。")
+        check("R44 转述不写反馈", aff() == n0, f"{n0}->{aff()}")
+        chat.say("你做得很差。")
+        check("R45 真实负评写入反馈", aff() == n0 + 1, f"{n0}->{aff()}")
+        u = chat.understand("假如我说你没用，你会生气吗？")
+        check("R46 理解层带话语性质", u.get("discourse") == "hypothetical", str(u.get("discourse")))
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
-    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire()
+    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire(); t_discourse_side_effects()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
