@@ -165,7 +165,8 @@ class LocalChat:
                 tail = r[m.start():m.start() + 18]
                 if re.search(r"(批准|同意).{0,6}我", tail):
                     return "permission_role_reversed"
-            if re.search(r"(我|凯伦).{0,8}(没有|无权|不能|不该).{0,8}(申请|提出|协商)", r):
+            if re.search(r"(没有|无)(?:其他|任何|更多)?(?:权限的)?申请权", r) \
+                    or re.search(r"(无权|不能|不得|不该|无法)(?:提出|进行)?申请", r):
                 return "permission_application_denied"
             if re.search(r"(只能|别无选择|没有选择|没有办法|没有其他途径|"
                          r"没有别的途径|没有其它途径|无法获得更多|无法申请)", r) \
