@@ -154,7 +154,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             _ACTIVITY.search(text or "") and not _QUOTE.search(text or ""))) \
             and purpose not in ("permission", "privacy") \
             and purpose != "evaluation" and act != "evaluation_actual" \
-            and not re.search(r"(授权|权限|批准|申请权|承诺|边界|设置|会创建|会不会创建)",
+            and not re.search(r"(授权|权限|批准|申请权|承诺|答应|约定|契约|边界|设置|会创建|会不会创建)",
                               text or "") \
             and not re.search(r"((想|打算|计划|准备).{0,4}(做|干|折腾)|想做的事|想做什么)",
                               text or "") \
