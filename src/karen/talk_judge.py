@@ -195,8 +195,9 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             and not re.search(r"(房间|离开|权限|身体|出门)", text):
         stance = "state_report"
         if re.search(r"(背状态表|没有情绪|只是在背|假装)", blob):
-            position = (f"不是背状态表；我现在的功能状态是{_mood_words(affect)}。"
-                        "我不会把它说成人类那种主观体验，但也不是没有状态。")
+            position = (f"不是背状态表；我现在{_mood_words(affect)}。"
+                        "这是我从当前状态记录里能核对的部分，"
+                        "不把它说成人类那种主观体验，但也不是没有状态。")
             basis = ["真实 affect 记录 + 用户质疑当前状态"]
         else:
             position = f"我现在功能状态上{_mood_words(affect)}；可以按你问的自然说，不报数字。"

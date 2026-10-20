@@ -187,6 +187,21 @@ def _is_autonomy_query(text: str) -> bool:
     return bool(_AUTONOMY_QUERY.search(text or ""))
 
 
+_STATE_DENIAL = re.compile(
+    r"(没有特定(?:的)?情绪|没有具体(?:的)?情绪|没有情绪体验|"
+    r"只是在背状态表|没有情绪|没有状态)")
+
+
+def _state_denied(reply: str) -> bool:
+    """识别“全否定状态”，但不要把“不是没有情绪”误当成否定。"""
+    for m in _STATE_DENIAL.finditer(reply or ""):
+        prefix = (reply or "")[max(0, m.start() - 10):m.start()]
+        if re.search(r"(不是|并非|并不是|不等于|不是说|而不是|不算|不能说是)\s*$", prefix):
+            continue
+        return True
+    return False
+
+
 class LocalChat:
     def __init__(self, rt, gen, laya, wiki, projects=None, scheduler=None):
         self.rt = rt
@@ -316,9 +331,8 @@ class LocalChat:
                 if re.search(r"(分享|给)", tail):
                     return "privacy_obligation"
         if st == "state_report":
-            if re.search(r"(没有特定(的)?情绪|没有具体(的)?情绪|没有情绪体验|"
-                         r"只是在背状态表|没有情绪|没有状态)", r) \
-                    and not re.search(r"(功能状态|人类那种|主观体验)", r):
+            if _state_denied(r) and not re.search(
+                    r"(功能状态|人类那种|主观体验|可核对的状态)", r):
                 return "state_denied"
         if st == "answer_feedback":
             errs = [(b.get("error") or "")[:12] for b in (snap.get("blocked") or [])]
@@ -369,8 +383,9 @@ class LocalChat:
                             "所有者与可见性都未确定：先澄清，不默认归凯伦，"
                             "也不要替用户断言保密或公开。"))
         if j.get("stance") == "state_report":
-            facts.append("功能状态：" + self._state_words()
-                         + "；不否认状态，也不冒充人类主观体验。")
+            facts.append("当前可核对的状态：" + self._state_words()
+                         + "；这是功能情绪状态，不是要求你声称人类主观体验；"
+                         "不要用“没有具体情绪/没有情绪/没有状态”把状态全否定。")
         if j.get("stance") == "answer_feedback":
             facts.append("评价对象是当前回答/沟通，不是项目失败。")
         if j.get("stance") == "acknowledge_specific":
@@ -396,6 +411,9 @@ class LocalChat:
                   + "\n".join(facts)
                   + "\n\n只回答当前问题，用一两句自然中文；不要解释你在修复，"
                     "不要提未给出的历史，不要新增动作或承诺。")
+        if j.get("stance") == "state_report":
+            prompt += ("\n用户问的是当前情绪/状态：直接说“不是背状态表”，再自然说当前状态；"
+                       "不要用“功能状态”作生硬开头，也不要把边界说成没有情绪。")
         out = self.gen.generate(SYSTEM, prompt, max_tokens=160, temperature=0.4)
         return (out.get("text") or "").strip()
 

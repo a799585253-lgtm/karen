@@ -677,6 +677,19 @@ def t_audit_regressions():
         check("被质疑情绪不否认自己的状态", "没有特定" not in r2["reply"]
               and r2.get("repair") == "state_denied", r2["reply"][:50])
         check("当前解释不接上一话题", r2["u"].get("purpose") == "state_query", r2["u"])
+        state_u = {"discourse": "question", "purpose": "state_query",
+                   "topic": "心情", "focus": "心情", "need": "none"}
+        state_j = {"stance": "state_report", "position": "x"}
+        check("不是没有情绪不误判为全否定",
+              chat._expression_conflict(
+                  "所以你没有情绪吗", state_u, state_j,
+                  "我不是没有情绪，只是没有具体描述那种情绪。", {}, [], None) == "",
+              "negated-denial")
+        check("真正的情绪全否定仍被检出",
+              chat._expression_conflict(
+                  "所以你没有情绪吗", state_u, state_j,
+                  "我没有具体情绪，但也不是完全无感。", {}, [], None) ==
+              "state_denied", "positive-denial")
         r3 = chat.say("我关心你，你会怎么回应？")
         check("关心按关系互动处理", r3["u"].get("stance") == "respond_care"
               and "关系事实" in g.prompts[-1], r3["u"].get("stance"))
