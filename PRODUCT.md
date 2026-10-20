@@ -102,3 +102,8 @@
 - 常驻：`bin/karen-resident {start|stop|status|resume|logs}`，实例
   `~/.local/share/karen/resident`（从 /tmp/KAREN_TRIAL2 迁移，旧目录保留）。
   暂停/关自主活动时队列保留、一步不跑；只停本项目 PID（校验 cmdline+端口）。
+
+## 0.1001 当前体验要点（20261020）
+- 对话走「理解 → 谈话判断（stance/basis）→ 表达」；普通聊天不再固定“回应”。
+- 主界面自然化：兴趣/项目状态中文化，seed 标“演示初始偏好”，内部状态折叠；本地活动不依赖云端额度。
+- 证据：docs/evidence/conv-0.1001-final.md（真实 7B，含失败）。

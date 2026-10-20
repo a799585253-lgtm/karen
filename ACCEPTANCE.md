@@ -132,3 +132,7 @@
 | 索引不吃自己产物 | index-old/dedupe-old 不出现 | R9 |
 | 暂停真停 | paused/activity_on → 0 次 run_due | test_project_entry P5/P5b/P7 |
 | 常驻命令 | start/stop/status 只碰本项目 | `bin/karen-resident`；pid 184579 |
+
+## 0.1001 验收补充（20261020）
+- 谈话判断层可审计（discourse/need/focus → stance/basis）；假设/引用不写反馈，真实负评才写。
+- 界面主视图不出现 raw 工程字段；预算区分“本地活动可用”和“云端未授权”。
