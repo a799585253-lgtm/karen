@@ -393,6 +393,64 @@ def t_audit_regressions():
               and "未执行" not in r4["reply"], f"{r4['intent']}/{r4['reply'][:30]}")
         check("当前回答评价不认领无关失败", r4["u"].get("stance") == "answer_feedback"
               and "工件过于单薄" not in r4["reply"], r4["reply"][:50])
+
+        # 同一句非执行批评，在没有 running 项目时也不能变成 work
+        g2 = Gen([
+            {"intent": "chat", "purpose": "evaluation", "topic": "回答质量",
+             "reference": "current", "discourse": "evaluation", "need": "none",
+             "focus": "回答质量", "understanding": "批评回答"},
+        ], ["我没有把它当成项目失败。"])
+        chat2 = LocalChat(rt, g2, None, None, None)
+        r5 = chat2.say("你这句回答很差，我说的不是检索项目。")
+        check("空闲时同一批评也不执行", r5["intent"] != "work" and r5["work"] is None
+              and "未执行" not in r5["reply"], f"{r5['intent']}/{r5['reply'][:30]}")
+
+        # 肯定请求仍走执行/协商；不能因为收紧而把所有请求都变 chat
+        g3 = Gen([
+            {"intent": "work", "purpose": "execute", "topic": "算术",
+             "reference": "current", "discourse": "request", "need": "help",
+             "focus": "算一下", "understanding": "明确算术请求"},
+        ], ["算好了。"])
+        chat3 = LocalChat(rt, g3, None, None, None)
+        r6 = chat3.say("12*3+4 等于多少")
+        check("肯定请求仍执行", r6["intent"] == "work" and "已完成" in r6["reply"],
+              f"{r6['intent']}/{r6['reply'][:40]}")
+
+        # 解释追问按 reference 分流
+        from karen import talk_judge
+        aff = {"valence": .4, "arousal": .2, "control": .7, "uncertainty": .3, "relation": .65}
+        jc = talk_judge.judge(rt.store, None,
+                              {"discourse": "question", "purpose": "explanation",
+                               "reference": "current", "topic": "新问题",
+                               "focus": "为什么现在这样", "need": "none"},
+                              affect=aff, interests=[], boundaries=[], running=[],
+                              meta={"topic": "旧话题"})
+        jp = talk_judge.judge(rt.store, None,
+                              {"discourse": "question", "purpose": "explanation",
+                               "reference": "previous_topic", "topic": "旧话题",
+                               "focus": "为什么", "need": "none"},
+                              affect=aff, interests=[], boundaries=[], running=[],
+                              meta={"topic": "旧话题"})
+        check("解释按 reference 分流", jc["stance"] == "answer_current"
+              and jp["stance"] == "explain_previous", f"{jc['stance']}/{jp['stance']}")
+
+        # 状态对照不是随机措辞：同一问题不同 affect 给出不同依据
+        pos = talk_judge.judge(rt.store, None,
+                               {"discourse": "chat", "purpose": "state_query",
+                                "reference": "current", "topic": "心情",
+                                "focus": "心情", "need": "none"},
+                               affect={"valence": .5, "arousal": .2, "control": .7,
+                                       "uncertainty": .3, "relation": .65},
+                               interests=[], boundaries=[], running=[])
+        neg = talk_judge.judge(rt.store, None,
+                               {"discourse": "chat", "purpose": "state_query",
+                                "reference": "current", "topic": "心情",
+                                "focus": "心情", "need": "none"},
+                               affect={"valence": -.5, "arousal": .2, "control": .3,
+                                       "uncertainty": .7, "relation": .4},
+                               interests=[], boundaries=[], running=[])
+        check("状态对照改变立场依据", "偏正面" in pos["position"] and "偏低落" in neg["position"],
+              f"{pos['position'][:20]}/{neg['position'][:20]}")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

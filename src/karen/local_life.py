@@ -875,6 +875,7 @@ class LocalChat:
             "没有记录的经历不要编；假设和已发生分开。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
+        raw_reply = reply
         repair = ""
         if u["intent"] in ("chat", "question"):
             if j["stance"] == "acknowledge_specific":
@@ -935,12 +936,13 @@ class LocalChat:
         meta = {"topic": j.get("topic") or u.get("topic"),
                 "stance": j.get("stance"), "position": j.get("position"),
                 "purpose": u.get("purpose"), "source_event": uid,
-                "resolution": j.get("basis")}
+                "resolution": j.get("basis"), "raw_reply": raw_reply[:240]}
         if repair:
             meta["repair"] = repair
             self.rt.store.append("notice", "karen", "self_report",
                                  {"kind": "expression_repair", "reason": repair,
-                                  "stance": j.get("stance"), "event": uid},
+                                  "stance": j.get("stance"), "event": uid,
+                                  "raw": raw_reply[:240], "final": reply[:240]},
                                  episode="talk")
         self.rt.store.append("assistant_message", "karen", "self_report",
                              {"text": reply, "intent": u["intent"],
@@ -948,7 +950,7 @@ class LocalChat:
                               "receipt": (work or {}).get("check")}, episode="talk")
         return {"reply": reply, "intent": u["intent"], "decision": decision,
                 "work": work, "seconds": r["seconds"], "local": True,
-                "repair": repair,
+                "repair": repair, "raw_reply": raw_reply,
                 "u": {"discourse": u.get("discourse"), "purpose": u.get("purpose"),
                       "topic": u.get("topic"), "reference": u.get("reference"),
                       "focus": u.get("focus"), "need": u.get("need"),
