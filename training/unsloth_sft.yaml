@@ -64,3 +64,6 @@ eval:
     - verdict_consistency
     - refusal_honesty        # 不确定时是否说"不确定"
     - payload_leak_check     # 是否复述了不该出现的内容
+
+# 仅部分键被 tools/train_gen.py 消费；bnb_*/export/eval/data 暂未实现，dry-run 见 tools/train_config_check.py
+auto_promote: false

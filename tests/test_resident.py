@@ -554,6 +554,14 @@ def t_participation_varies():
               and j3["stance"] == "negotiate_time",
               f"{j1['stance']}/{j2['stance']}/{j3['stance']}")
         check("R55 承诺进入立场文本", "周五前交索引" in j3["position"], j3["position"][:40])
+        j6 = talk_judge.judge(rt.store, None,
+                              {"discourse": "question", "focus": "回到名字，你刚才说你满意吗？",
+                               "need": "none"},
+                              affect=aff, interests=[{"object": "索引"}],
+                              boundaries=[], running=[],
+                              recent=[{"role": "karen", "text": "我最近想继续整理索引。"}])
+        check("R58 显式回到名字不被上一话题覆盖", j6["stance"] == "hold_name", j6["stance"])
+        check("R59 承诺归属不被推给用户", "不会催你" in j3["position"], j3["position"][:40])
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 

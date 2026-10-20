@@ -58,3 +58,6 @@ export:
   format: safetensors
   out_dir: training/out/laya-karen-v1
   auto_promote: false
+
+# 仅部分键被校准/线性头脚本消费；training/export/eval 等为未实现占位，dry-run 见 tools/train_config_check.py
+auto_promote: false

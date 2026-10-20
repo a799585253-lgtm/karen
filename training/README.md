@@ -77,3 +77,11 @@ python tools/laya_head.py --fit         # 冻结编码器 + 线性头（可跑�
 - 云端蒸馏与 Agent Lightning 只留了数据格式兼容（`source` / `receipts` 字段），没有接入。
 - 训练数据的隐私过滤依赖 `tools/to_trajectory.py` 的规则：私人事件（`private: true`
   或 `visibility: private`）整条跳过，文件正文不进轨迹，只记路径与长度。
+
+## 配置 dry-run（不训练）
+
+```bash
+python3 tools/train_config_check.py training/unsloth_sft.yaml training/laya_finetune.yaml
+```
+
+未实现的键会在输出里列为“未支持并会被忽略”；`auto_promote: false` 必须存在。

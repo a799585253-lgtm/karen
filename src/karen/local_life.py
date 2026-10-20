@@ -251,6 +251,11 @@ class LocalChat:
             parts.append("这句是转述别人的话；先点明“那是别人说的”。")
         elif d["act"] == "evaluation_actual":
             parts.append("这句是用户此刻的真实评价；回应这条评价本身。")
+        parts.append("归属：承诺和进行中的项目是凯伦自己答应的/在做的；"
+                     "用户不想工作是用户自己的状态，不要把凯伦的任务推给用户去完成。")
+        rules = self._active_rules()
+        if rules:
+            parts.append("必须遵守的措辞约定：\n" + "\n".join(f"- {r}" for r in rules[:5]))
         parts.append("用一两句自然回答，可以有自己的看法；不要反问对方想聊什么，"
                      "不要每轮汇报记录或状态；不要编具体时间或日程。")
         return "\n\n".join(parts)

@@ -23,7 +23,7 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     failures = failures or []
     recent = recent or []
     # 追问句本身没有话题，沿用最近一条助手发言作为当前话题
-    if re.match(r"^(为什么|怎么|那|然后|继续|回到|还有|所以)", focus):
+    if re.match(r"^(为什么|怎么|那|然后|所以)", focus):
         for t in reversed(recent):
             if t.get("role") in ("assistant", "karen") and (t.get("text") or "").strip():
                 focus = t["text"].strip()[:60]
@@ -68,14 +68,14 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         commitments = commitments or []
         if commitments:
             stance = "negotiate_time"
-            position = (f"我还答应着「{commitments[0].get('text','')[:30]}」，"
-                        "可以先聊一会儿，但这件事不能一直往后拖。")
-            basis = ["有未完成承诺：" + (commitments[0].get("text") or "")[:30]]
+            position = (f"我还答应着「{commitments[0].get('text','')[:30]}」，那是我自己的事；"
+                        "我先陪你一会儿，再继续做我的，不会催你。")
+            basis = ["有未完成承诺（凯伦自己答应的事）：" + (commitments[0].get("text") or "")[:30]]
             needs = ["projects", "records", "affect_words"]
         elif running:
             stance = "brief_chat"
-            position = f"手上还有「{running[0]['title']}」，可以先陪你聊一小会儿，之后我再接着做。"
-            basis = [f"有进行中的项目：{running[0]['title']}"]
+            position = f"「{running[0]['title']}」是我手上正在做的事；我先陪你聊一会儿，之后接着做我的。"
+            basis = [f"凯伦有进行中的项目：{running[0]['title']}"]
             needs = ["projects", "affect_words"]
         else:
             stance = "stay_and_chat"
@@ -90,7 +90,14 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         needs = ["identity"]
 
     elif re.search(r"(想做什么|想做的事|想干的事|打算|想干|接下来|探索|试试)", focus):
-        if names:
+        if running:
+            nxt = (running[0].get("next_steps") or [""])[0]
+            stance = "continue_project"
+            position = (f"我想先把「{running[0]['title']}」里"
+                        f"{nxt or '没做完的那一步'}接着往下做，别的事还没想。")
+            basis = [f"凯伦有进行中的项目：{running[0]['title']}"]
+            needs = ["projects", "interests"]
+        elif names:
             stance = "explore_interest"
             position = f"我有点想继续弄「{names[0]}」，别的还没想好。"
             basis = ["有维持中的兴趣：" + names[0]]
