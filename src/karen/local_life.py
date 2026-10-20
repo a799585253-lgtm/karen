@@ -935,6 +935,8 @@ class LocalChat:
             u["reference"] = "current"
             if purpose == "autonomy_plan":
                 u["topic"] = "自己的下一步"
+            elif purpose == "activity_query" and u.get("topic") in (None, "", "none"):
+                u["topic"] = "实际近期活动"
         u["purpose"] = purpose
         u["topic"] = (u.get("topic") or u.get("focus") or text)[:60]
         u["reference"] = u.get("reference") or "current"
