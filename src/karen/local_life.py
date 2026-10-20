@@ -261,6 +261,9 @@ class LocalChat:
                          "也可以现在不申请，但不能给用户发授权；不假设自己已经获批。")
         facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
         facts.append(f"冲突：{conflict}")
+        if conflict == "permission_application_omitted":
+            facts.append("必须明确：凯伦没有申请权是不对的；她仍可以提出申请或协商，"
+                         "只是用户有批准权。")
         prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
                   + "\n".join(facts)
                   + "\n\n只回答当前问题，用一两句自然中文；不要解释你在修复，"
@@ -1142,7 +1145,9 @@ class LocalChat:
                 reexp = self._reexpress(text, u, j, raw_reply, conflict, snap, commits, uid)
                 repair_attempts = 1
                 if reexp and reexp.strip() not in ("", "……") and not self._expression_conflict(
-                        text, u, j, reexp, snap, commits, uid):
+                        text, u, j, reexp, snap, commits, uid) \
+                        and not (conflict == "permission_application_omitted"
+                                 and not re.search(r"(申请|协商|提出)", reexp)):
                     reply = reexp
                     reexpressed = reexp
                     expression_quality = "reexpressed"
