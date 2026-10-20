@@ -65,7 +65,7 @@ class Hub:
         self.key: str | None = None
         self.live = False
         self.offline_reason = "启动中"
-        self.activity_on = False
+        self.activity_on = bool(local)   # 本地模式默认只推进已排程项目，不调用云端
         self.last_tick = 0.0
         self._ready = threading.Event()
         self._resolve_mode(model_config, force_offline)
@@ -135,8 +135,11 @@ class Hub:
                 self.local_status = localstack.status(m)
                 # 启动不自动开项目：只恢复已经到期的「继续」事项。
                 # 新项目由用户点「提一个项目」触发，避免开机就烧模型。
+                # 暂停或关掉自主活动时，这一步同样不许绕过。
                 try:
-                    due = [r for r in self.sched.due() if json.loads(r["payload"]).get("action") == "continue"]
+                    due = [] if (self.rt.paused or not getattr(self, "activity_on", True)) else [
+                        r for r in self.sched.due()
+                        if json.loads(r["payload"]).get("action") == "continue"]
                     for r in due:
                         self._advance_project(json.loads(r["payload"]))
                         self.sched.mark(r["id"])
@@ -211,13 +214,23 @@ class Hub:
                        {"action": "propose"})
 
     def _advance_project(self, payload: dict) -> dict:
+        if getattr(getattr(self, "rt", None), "paused", False):
+            return {"skipped": "已暂停，不推进项目"}
         if payload.get("action") == "propose":
             if self.projects.list(status="running"):
                 return {"skipped": "已有进行中的项目"}
             title = (payload.get("title") or "").strip()
             cands = self.projects.propose()
             if title:
-                cand = {"title": title, "why": "用户明确指定", "origin": "user_request"}
+                if not any(k in title for k in ("索引", "整理", "去重", "资料")):
+                    return {"unsupported": f"当前只支持公开资料的索引/去重，不做「{title}」"}
+                from . import will as willmod
+                d = willmod.decide(self.rt.store, self.rt.clock, request=title,
+                                   target="notes", cost_units=0)
+                if d["verdict"] != "accept":
+                    return {"verdict": d["verdict"], "reason": d["reason"]}
+                cand = {"title": title, "why": "用户提出，内核已接受",
+                        "origin": "user_request"}
             elif not cands:
                 return {"proposed": 0}
             else:
@@ -227,6 +240,9 @@ class Hub:
                     return {"waited": pick["reason"]}
             scan = self.rt.workspace.public_walk(".", want_text=False,
                                                  max_files=100, max_bytes=1024 * 1024)
+            scan["files"] = [f for f in scan["files"]
+                             if not (f["path"].startswith("notes/index-")
+                                     or f["path"].startswith("notes/dedupe-"))]
             if not scan["files"]:
                 return {"skipped": "没有可处理的公开材料"}
             slug = uuid_slug(cand["title"])
@@ -344,7 +360,9 @@ class Hub:
         """Low-frequency autonomy. One step per interval, and it rests."""
         rt = rt or self.rt
         if self.local and rt is not None:
-            # 本地模式的"自主活动"只推进已排程的项目步骤，不发散、不造忙。
+            # 全局暂停 / 关掉自主活动时，排程一步都不许跑（队列保留）。
+            if rt.paused or not self.activity_on:
+                return
             try:
                 self.sched.run_due({"project.advance": self._advance_project})
             except Exception:                        # noqa: BLE001
@@ -610,7 +628,10 @@ async function refresh(){
       const li=document.createElement('li');li.textContent=a.text;ul.appendChild(li)});
     const it=$('#intr');
     if(it){it.textContent=(s.interests&&s.interests.length)
-      ? s.interests.map(i=>i.object_id+'（'+i.state+'）').join(' · ')
+      ? s.interests.map(i=>i.object_id+'（'+i.state+'）'+
+          ((i.note||'').startsWith('[seed]')?' · seed':
+           (i.note||'').startsWith('[user]')?' · user':
+           (i.note||'').startsWith('[self]')?' · self':'')).join(' · ')
       : '还没有维持中的兴趣';}
     const pj=$('#proj');
     if(pj){pj.innerHTML='';
