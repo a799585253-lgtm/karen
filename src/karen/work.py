@@ -17,7 +17,7 @@ import json
 import os
 import re
 
-from . import agents, metering, verify_work, will
+from . import agents, core, metering, verify_work, will
 from .core import new_id
 
 WORKER_PROMPT = """你在替另一个系统完成一项具体工作。只输出成品本身，不要解释你在做什么。
@@ -96,9 +96,30 @@ def _reviewer(store, clock, cfg, key):
     return review
 
 
-def run(rt, cfg: dict, key: str, request: str, target: str | None) -> dict:
+def _call(store, clock, cfg, prompt, key, limiter):
+    """Every work-side request goes through here, so the per-turn cap is real."""
+    if limiter is not None and not limiter.take():
+        raise core.CallLimitExceeded("本轮调用上限已到")
+    return metering.call(store, clock, cfg, prompt, key)
+
+
+def _is_path_target(target: str | None) -> bool:
+    t = (target or "").strip()
+    return bool(t) and ("/" in t or "." in t)
+
+
+def run(rt, cfg: dict, key: str, request: str, target: str | None, *,
+        allow_file_text: bool = True, file_char_limit: int = 1200,
+        limiter=None, allow_retry: bool = True) -> dict:
     clock = rt.clock
     store = rt.store
+    calls = {"n": 0}
+
+    def ask(prompt: str):
+        r = _call(store, clock, cfg, prompt, key, limiter)
+        calls["n"] += 1
+        return r
+
     rt.store.append("user_message", "user", "human_testimony",
                     {"text": request[:400], "target": target}, episode="work")
 
@@ -107,20 +128,29 @@ def run(rt, cfg: dict, key: str, request: str, target: str | None) -> dict:
                     available=avail)
     if d["verdict"] != "accept":
         return {"verdict": d["verdict"], "reason": d["reason"],
-                "path": None, "check": "未执行", "text": ""}
+                "path": None, "check": "未执行", "text": "", "calls": 0}
+
+    # 执行层的数据边界：没有文件正文授权就不读、不发、不调用。
+    if _is_path_target(target) and not allow_file_text:
+        store.append("notice", "karen", "self_report",
+                     {"kind": "work_blocked", "text": "工作目标需要读文件正文，"
+                      "这一类别不在已批准的外发范围内", "target": target},
+                     episode="work")
+        return {"verdict": "accept", "reason": d["reason"], "ok": False,
+                "path": None, "check": "未执行（缺少文件正文外发授权）",
+                "text": "", "calls": 0, "blocked": "file_text"}
 
     from . import selfstate
     cm = selfstate.add_commitment(store, f"完成：{request[:60]}", clock)
 
-    material, err = _material(rt, target)
+    material, err = _material(rt, target, file_char_limit)
     if err:
         # A missing source is a real failure, not a reason to invent content.
         # She says what she needs instead of producing something empty.
-        ex = metering.call(store, clock, cfg,
-                           EXPLAIN_PROMPT.format(task=request[:300], verdict=d["verdict"],
-                                                 reason=d["reason"], path="（无）",
-                                                 check=f"材料读取失败：{err}",
-                                                 note="需要一个可读的文件路径"), key)
+        ex = ask(EXPLAIN_PROMPT.format(task=request[:300], verdict=d["verdict"],
+                                       reason=d["reason"], path="（无）",
+                                       check=f"材料读取失败：{err}",
+                                       note="需要一个可读的文件路径"))
         store.conn.execute(
             "INSERT INTO delegations(id,agent,task,status,verdict,attempts,cost_units,created_at,ended_at)"
             " VALUES(?,?,?,?,?,0,0,?,?)",
@@ -140,25 +170,57 @@ def run(rt, cfg: dict, key: str, request: str, target: str | None) -> dict:
         (did, "summarizer", request[:300], "running", "accept", clock.now()))
 
     task = (request or "")[:300]
-    reviewer = _reviewer(store, clock, cfg, key)
-    out = metering.call(store, clock, cfg, WORKER_PROMPT.format(task=task, material=material), key)
+
+    def reviewer(text: str, source: str, reqs: list) -> dict:
+        prompt = ("检查下面这份总结是否忠于材料。只输出 JSON："
+                  '{"ok": true/false, "reason": "<不超过 60 字>"}\n\n'
+                  f"要求：{reqs}\n\n材料：\n{source[:900]}\n\n总结：\n{text[:600]}")
+        try:
+            r = ask(prompt)
+        except core.CallLimitExceeded:
+            return {"ok": None, "reason": "本轮调用上限已到，未做审查"}
+        body = (r.get("text") or "").strip()
+        m = re.search(r"\{.*\}", body, re.S)
+        if not m:
+            return {"ok": None, "reason": "审查者没有给出可解析的结论", "raw": body[:120]}
+        try:
+            obj = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            return {"ok": None, "reason": "审查者输出不是合法 JSON", "raw": body[:120]}
+        return {"ok": bool(obj.get("ok")), "reason": str(obj.get("reason") or "")[:120]}
+
+    try:
+        out = ask(WORKER_PROMPT.format(task=task, material=material))
+    except core.CallLimitExceeded:
+        selfstate.close_commitment(store, cm, "failed", clock)
+        store.conn.execute(
+            "UPDATE delegations SET status='abandoned', ended_at=? WHERE id=?",
+            (clock.now(), did))
+        return {"verdict": "accept", "reason": d["reason"], "path": None,
+                "check": "本轮调用上限已到，工作没有开始", "text": "",
+                "ok": False, "calls": calls["n"], "limit": True}
+
     text = (out["text"] or "").strip()
     res = verify_work.check(text, material, task, reviewer=reviewer)
     attempts = 1
 
-    if res["verdict"] != "pass":
+    if res["verdict"] != "pass" and allow_retry:
         why = verify_work.describe(res)
-        out2 = metering.call(store, clock, cfg,
-                             FIX_PROMPT.format(why=why, task=task, material=material), key)
-        attempts = 2
-        t2 = (out2["text"] or "").strip()
-        res2 = verify_work.check(t2, material, task, reviewer=reviewer)
-        if res2["verdict"] == "pass":
-            text, res = t2, res2
-        else:
-            text = t2 or text
-            res = res2
-            res["first_attempt"] = why
+        try:
+            out2 = ask(FIX_PROMPT.format(why=why, task=task, material=material))
+        except core.CallLimitExceeded:
+            res["retry_skipped"] = "本轮调用上限已到，未返修"
+            out2 = None
+        if out2 is not None:
+            attempts = 2
+            t2 = (out2["text"] or "").strip()
+            res2 = verify_work.check(t2, material, task, reviewer=reviewer)
+            if res2["verdict"] == "pass":
+                text, res = t2, res2
+            else:
+                text = t2 or text
+                res = res2
+                res["first_attempt"] = why
 
     ok = res["verdict"] == "pass"
     why = verify_work.describe(res) if ok else verify_work.describe(res)
@@ -183,12 +245,15 @@ def run(rt, cfg: dict, key: str, request: str, target: str | None) -> dict:
 
     selfstate.close_commitment(store, cm, "done" if ok else "failed", clock)
     note = "产物已写入工作区。" if ok else "没有产出可用成品。"
-    ex = metering.call(store, clock, cfg,
-                       EXPLAIN_PROMPT.format(task=task, verdict=d["verdict"],
-                                             reason=d["reason"], path=path or "（无）",
-                                             check=why, note=note), key)
+    try:
+        ex = ask(EXPLAIN_PROMPT.format(task=task, verdict=d["verdict"],
+                                       reason=d["reason"], path=path or "（无）",
+                                       check=why, note=note))
+        explain = (ex["text"] or "").strip()
+    except core.CallLimitExceeded:
+        explain = (f"任务{'完成' if ok else '未完成'}：{path or '没有产物'}；{why}")
     return {"verdict": d["verdict"], "reason": d["reason"], "path": path,
             "check": why, "ok": ok,
             "attempts": attempts, "text": text, "verification": res,
-            "explain": (ex["text"] or "").strip(),
-            "cost_calls": attempts + 1}
+            "explain": explain, "calls": calls["n"],
+            "cost_calls": calls["n"]}

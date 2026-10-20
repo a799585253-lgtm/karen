@@ -30,12 +30,13 @@ def main() -> int:
         c = Continuous(rt, {}, "")          # 预览不需要凭据
         p = c.preview(text)
         print("== 外发清单 ==")
-        for k in ("understand", "reply"):
-            m = p[k]
-            print(f"{k}: {m['chars']} 字  sha256={m['sha256'][:12]}  "
-                  f"blocks={[(b['class'], b['chars']) for b in m['blocks']]}")
-        print("\n== 会发送的内容 ==")
-        print(p["sample"])
+        m = p["understand"]
+        print(f"理解请求: {m['chars']} 字  sha256={m['sha256'][:12]}  "
+              f"blocks={[(b['class'], b['chars']) for b in m['blocks']]}")
+        r = p["reply"]
+        print(f"回复请求: 约 {r['chars_estimate']} 字（未知字段 {r['unknown']}）")
+        print("\n== 会发送的内容（理解阶段，精确）==")
+        print(p["understand_prompt"])
         json.dump(p, open(os.path.join(a.state, "preview.json"), "w"),
                   ensure_ascii=False, indent=1)
         return 0

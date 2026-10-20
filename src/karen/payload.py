@@ -1,17 +1,17 @@
 """外发载荷政策：什么可以离开这台机器，以及最多带多少。
 
-这是「连续相处」新增外传的唯一入口。它把每一段内容标上类别，先过滤私人内容，
-再按上限截断，最后给出可预览的清单。没有经过这里的文本不会进入模型请求。
+这是所有外发的唯一入口——包括连续模式里派给 worker / reviewer 的请求。
+每一段内容先标类别，再按**优先级**分配字符预算：
 
-类别：
+1. ``kernel``（决定、执行结果、核对依据）——必需，永不裁剪；放不下就明确失败
+2. ``current_user``——必需，只做长度上限
+3. ``activity_digest`` / ``room_state``——可选
+4. ``recent_turns``——最后填，装不下就从最旧的丢
 
-- ``current_user``   用户当前这一句（唯一必须的输入）
-- ``recent_turns``   最近若干轮对话（有界，私人条目不进）
-- ``activity_digest`` 她最近真实做过的动作（来自 world_actions，不编造）
-- ``room_state``     合成房间对象的可观测字段
-- ``kernel``         内核算出的判断（意愿结论、核对结论）
+所以「最近对话很长」不会挤掉「她做出了什么决定、核对结论是什么」。
 
-政策默认保守：不读文件、不读账本、不读其他应用、不读日记正文。
+文件正文不在默认政策里：``allow_file_text=False``，工作派单遇到文件目标会明确阻塞并
+请求额外授权，而不是偷偷把文件内容发出去。
 """
 from __future__ import annotations
 
@@ -19,15 +19,26 @@ import hashlib
 import json
 
 DEFAULT_POLICY = {
-    "max_messages": 8,      # 最近对话条数上限（一问一答算两条）
-    "max_activity": 4,      # 最近动作条数上限
-    "max_chars": 2600,      # 数据块总字符上限（不含固定指令）
+    "max_messages": 8,       # 最近对话条数上限
+    "max_activity": 4,       # 最近动作条数上限
+    "max_chars": 2600,       # 数据块总字符上限（不含固定指令）
+    "max_user_chars": 400,   # 当前这一句的硬上限
     "allow_turns": True,
     "allow_activity": True,
     "allow_room": True,
+    "allow_file_text": False,  # 文件正文默认禁发，需单独授权
+    "max_file_chars": 1200,    # 授权后单次最多带多少文件正文
 }
 
 ROOM_FIELDS = ("moisture", "read", "pages", "solved", "arranged")
+
+
+class PayloadTooLarge(Exception):
+    """必需内容放不进预算。宁可这轮不发送，也不发一份缺了决定的请求。"""
+
+    def __init__(self, need: int, budget: int, parts: list[str]):
+        self.need, self.budget, self.parts = need, budget, parts
+        super().__init__(f"必需内容 {need} 字 > 预算 {budget} 字：{', '.join(parts)}")
 
 
 def _private(payload: dict) -> bool:
@@ -102,7 +113,8 @@ INSTRUCTIONS = {
         "可选 intent：chat / work / correct / revoke / question。\n"
         "如果这句话是在解除一条已有的限制，用 revoke，不要用 correct。\n"
         "如果句子里有对过去的断言（例如「上次浇多了」），单独放进 claim。\n"
-        "target 只能从给定对象列表里选，选不到就留空；action 同理。\n"
+        "target：房间对象从给定对象列表里选；工作目标可以是 workspace 里的相对路径"
+        "（例如 notes/brief.md）。两类都不确定就留空。action 只能从动作列表里选。\n"
         "指代词（它、那个、这）结合最近对话理解；仍不确定就留空。\n"
         "只输出 JSON：{\"intent\":\"...\",\"target\":\"...\",\"action\":\"...\","
         "\"content\":\"...\",\"claim\":\"...\",\"temporary\":false,"
@@ -118,55 +130,93 @@ INSTRUCTIONS = {
 def build(store, text: str, *, kind: str = "understand", policy: dict | None = None,
           objects: str = "", actions: str = "", decision: str = "",
           evidence: str = "", understanding: str = "") -> dict:
-    """组装一段可外发文本，并返回清单。不发送、不写库。"""
-    pol = {**DEFAULT_POLICY, **(policy or {})}
-    blocks: list[dict] = []
-    budget = pol["max_chars"]
+    """按优先级组装一段可外发文本。不发送、不写库。
 
-    def add(cls: str, body: str) -> None:
-        nonlocal budget
-        body = (body or "").strip()
+    必需块放不下时抛 PayloadTooLarge——调用方必须放弃这次调用，而不是发半份。
+    """
+    pol = {**DEFAULT_POLICY, **(policy or {})}
+    budget = pol["max_chars"]
+    user_cut = (text or "").strip()[:pol["max_user_chars"]]
+    if not user_cut:
+        raise PayloadTooLarge(0, budget, ["current_user 为空"])
+
+    # ---- 1. 必需：内核依据（决定 / 执行结果 / 核对结论）
+    kernel_parts = []
+    if decision:
+        kernel_parts.append(f"你的决定：{decision}")
+    if understanding:
+        kernel_parts.append(f"你理解到的意思：{understanding}")
+    if evidence:
+        kernel_parts.append(f"核对结论（只能照它说）：{evidence}")
+    kernel_text = "\n".join(kernel_parts)
+
+    required = len(user_cut) + len(kernel_text)
+    if required > budget:
+        raise PayloadTooLarge(required, budget,
+                              [k for k, v in (("current_user", user_cut),
+                                              ("kernel", kernel_text)) if v])
+    budget -= required
+
+    # 图标顺序：当前句 → 内核 → 活动/房间 → 历史
+    blocks: list[dict] = [{"class": "current_user", "chars": len(user_cut), "text": user_cut}]
+    if kernel_text:
+        blocks.append({"class": "kernel", "chars": len(kernel_text), "text": kernel_text})
+
+    dropped_turns = 0
+    truncated = False
+
+    def add_optional(cls: str, lines: list[str]) -> None:
+        nonlocal budget, truncated
+        body = "\n".join(lines).strip()
         if not body or budget <= 0:
             return
         if len(body) > budget:
-            body = body[:budget] + "…"
+            body = body[:max(0, budget - 1)] + "…"
+            truncated = True
         budget -= len(body)
         blocks.append({"class": cls, "chars": len(body), "text": body})
 
-    add("current_user", text[:400])
+    if kind == "understand":
+        if pol["allow_room"]:
+            add_optional("room_state", room_state(store))
+        if objects or actions:
+            add_optional("kernel", [f"对象列表：{objects}", f"动作列表：{actions}"])
+    else:
+        if pol["allow_activity"]:
+            add_optional("activity_digest", activity_digest(store, pol["max_activity"]))
 
     if pol["allow_turns"]:
         turns = recent_turns(store, pol["max_messages"])
-        if turns:
-            add("recent_turns", "\n".join(
-                f"{'用户' if t['role'] == 'user' else '凯伦'}：{t['text']}" for t in turns))
-
-    if kind == "understand":
-        if pol["allow_room"]:
-            add("room_state", "\n".join(room_state(store)))
-        if objects or actions:
-            add("kernel", f"对象列表：{objects}\n动作列表：{actions}")
-    else:
-        if pol["allow_activity"]:
-            adds = activity_digest(store, pol["max_activity"])
-            if adds:
-                add("activity_digest", "\n".join(adds))
-        if decision:
-            add("kernel", f"你的决定：{decision}")
-        if understanding:
-            add("kernel", f"你理解到的意思：{understanding}")
-        if evidence:
-            add("kernel", f"核对结论（只能照它说）：{evidence}")
+        kept: list[str] = []
+        for t in reversed(turns):                    # 从最新往回装
+            line = f"{'用户' if t['role'] == 'user' else '凯伦'}：{t['text']}"
+            if len(line) > budget:
+                if budget > 40 and not kept:
+                    kept.append(line[:budget - 1] + "…")
+                    truncated = True
+                    budget = 0
+                break
+            kept.append(line)
+            budget -= len(line) + 1
+        kept.reverse()
+        dropped_turns = len(turns) - len(kept)
+        if kept:
+            body = "\n".join(kept)
+            blocks.append({"class": "recent_turns", "chars": len(body), "text": body})
 
     body = "\n\n".join(b["text"] for b in blocks if b["class"] != "current_user")
     prompt = (INSTRUCTIONS[kind] + "\n\n" + body +
-              "\n\n用户刚才说：" + text[:400]).strip()
+              "\n\n用户刚才说：" + user_cut).strip()
 
     manifest = {
         "kind": kind,
         "blocks": [{"class": b["class"], "chars": b["chars"]} for b in blocks],
         "chars": len(prompt),
+        "data_chars": sum(b["chars"] for b in blocks),
         "sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
-        "truncated": budget <= 0,
+        "truncated": truncated,
+        "dropped_turns": dropped_turns,
+        "required_chars": required,
+        "budget": pol["max_chars"],
     }
     return {"prompt": prompt, "manifest": manifest, "blocks": blocks}

@@ -94,13 +94,14 @@ def caps_are_enforced() -> str:
         turns = next(b for b in out["blocks"] if b["class"] == "recent_turns")
         n = turns["text"].count("\n") + 1
         assert n <= payload.DEFAULT_POLICY["max_messages"], n
-        # 字符上限：把预算调小，机制必须截断并标记（默认 8×300 字不会触顶）
+        # 字符上限：把预算调小，机制必须丢历史并标记（默认 8×300 字不会触顶）
         for i in range(8):
             rt.store.append("user_message", "user", "human_testimony",
                             {"text": f"{i}" + "长" * 300})
         big = payload.build(rt.store, "现在呢", kind="reply",
                             policy={"max_chars": 800})
-        assert big["manifest"]["truncated"], big["manifest"]
+        assert big["manifest"]["dropped_turns"] > 0 or big["manifest"]["truncated"], \
+            big["manifest"]
         assert big["manifest"]["chars"] <= 800 + 400, big["manifest"]["chars"]
         return f"最近 {n} 条，上限 {payload.DEFAULT_POLICY['max_messages']}；超长被截断"
     finally:
@@ -158,6 +159,52 @@ def room_state_whitelist() -> str:
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- P7
+def kernel_survives_history_pressure() -> str:
+    """历史很长时，先保证决定与核对结论完整，再丢历史。"""
+    d, rt = fresh()
+    try:
+        for i in range(8):
+            rt.store.append("user_message", "user", "human_testimony",
+                            {"text": f"{i}:" + "史" * 300})
+            rt.store.append("assistant_message", "karen", "self_report",
+                            {"text": f"答{i}:" + "史" * 300})
+        decision = "接受并已完成（产物 out/summary-001.md，验收通过：三条要点与材料一致）"
+        evidence = "核对结论：上次浇水记录为 water.excess，只支持「浇多了」"
+        out = payload.build(rt.store, "长" * 400, kind="reply",
+                            decision=decision, evidence=evidence,
+                            understanding="用户要她总结材料")
+        text = out["prompt"]
+        assert decision in text, "决定被截掉了"
+        assert evidence in text, "核对结论被截掉了"
+        assert out["blocks"][0]["class"] == "current_user"
+        assert any(b["class"] == "kernel" for b in out["blocks"])
+        assert out["manifest"]["dropped_turns"] > 0, out["manifest"]
+        return (f"决定与核对完整保留；历史丢了 {out['manifest']['dropped_turns']} 条，"
+                f"总 {out['manifest']['chars']} 字")
+    finally:
+        rt.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- P8
+def impossible_required_fields_fail_loudly() -> str:
+    """必需内容放不下时必须报错，而不是发一份缺决定的请求。"""
+    d, rt = fresh()
+    try:
+        huge = "决" * 3000
+        try:
+            payload.build(rt.store, "你好", kind="reply", decision=huge,
+                          policy={"max_chars": 200})
+        except payload.PayloadTooLarge as e:
+            assert e.need > e.budget
+            return f"明确失败：{e}"
+        raise AssertionError("没有抛 PayloadTooLarge，却生成了请求")
+    finally:
+        rt.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     check("P1", "类别显式且通知不进对话", classes_are_explicit)
     check("P2", "私人条目不外发", private_turns_never_leave)
@@ -165,6 +212,8 @@ def main():
     check("P4", "不含文件/路径/账本", no_files_paths_or_ledger)
     check("P5", "预览与实发一致且零写入", preview_matches_what_is_sent)
     check("P6", "房间状态只带白名单字段", room_state_whitelist)
+    check("P7", "内核依据不被历史挤掉", kernel_survives_history_pressure)
+    check("P8", "必需内容放不下时明确失败", impossible_required_fields_fail_loudly)
     n = sum(1 for _, ok, _ in R if ok)
     print(f"\n{n}/{len(R)} passed")
     json.dump([{"id": i, "ok": ok, "detail": de} for i, ok, de in R],

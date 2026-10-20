@@ -155,9 +155,9 @@ class Hub:
             if self.continuous:
                 # 多轮模式：先记话，再看是否获准外发。未获准时只给预览。
                 if not self.approved:
+                    pv = self.conv.preview(text_)      # 先预览，历史里不含这一句
                     rt.store.append("user_message", "user", "human_testimony",
                                     {"text": text_}, episode="web")
-                    pv = self.conv.preview(text_)
                     notice = ("连续模式还没有获准外发：这句话没有发给模型。"
                               "下面是原本会发送的清单，可在「详情」里核对。")
                     rt.store.append("notice", "karen", "self_report",
@@ -432,8 +432,11 @@ async function refresh(){
 function showPreview(p){
   if(!p||!p.understand)return;
   const b=(p.understand.blocks||[]).map(x=>x.class+' '+x.chars+'字').join('、');
-  $('#pv').textContent='理解请求：'+p.understand.chars+' 字（'+b+'）\n回复请求：'
-    +p.reply.chars+' 字\n\n--- 会发送的内容 ---\n'+p.sample;
+  const r=p.reply||{};
+  $('#pv').textContent='理解请求：'+p.understand.chars+' 字（'+b+'）\n回复请求：约 '
+    + (r.chars_estimate||'?') +' 字（决定与核对要等第一轮，含 '
+    + ((r.unknown||[]).join('/')) + '）\n\n--- 会发送的内容 ---\n'
+    + (p.understand_prompt||'');
   $('#pvbox').open=true;
 }
 $('#f').addEventListener('submit',async ev=>{

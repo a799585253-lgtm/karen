@@ -45,6 +45,11 @@ class BudgetExhausted(KarenError):
     code = "BUDGET_EXHAUSTED"
 
 
+class CallLimitExceeded(KarenError):
+    """本轮消息的调用次数上限已到，不再发起新请求。"""
+    code = "CALL_LIMIT_EXCEEDED"
+
+
 class StaleState(KarenError):
     code = "STALE_STATE"
 
