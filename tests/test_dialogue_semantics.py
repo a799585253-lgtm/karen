@@ -243,6 +243,37 @@ def t_activity_states():
           r3["reply"])
 
 
+def t_activity_ownership_guard():
+    unrelated = [{"kind": "project", "source_project": "p-unrelated",
+                  "title": "无关的字数统计工具", "status": "done",
+                  "artifact": "out/count.md"}]
+    r = activity.answer("陌生的游戏项目是你做的吗？", unrelated)
+    check("具名无关项目不被认领",
+          "是的" not in r["reply"] and "无关的字数统计工具" not in r["reply"]
+          and r["sources"] == [], r["reply"])
+    relevant = [{"kind": "project", "source_project": "p-work",
+                 "title": "整理工作资料", "status": "done",
+                 "artifact": "notes/work.md"}]
+    r2 = activity.answer("工作资料是你整理的吗？", relevant)
+    check("相关项目可确认归属",
+          "是的" in r2["reply"] and "整理工作资料" in r2["reply"]
+          and r2["sources"] == ["p-work"], r2["reply"])
+    tied = [
+        {"kind": "project", "source_project": "p-a", "title": "资料整理甲",
+         "status": "done", "artifact": "out/a.md"},
+        {"kind": "project", "source_project": "p-b", "title": "资料整理乙",
+         "status": "done", "artifact": "out/b.md"},
+    ]
+    r3 = activity.answer("资料整理项目是你做的吗？", tied)
+    check("同分多候选不选第一条",
+          "是的" not in r3["reply"] and "无法确认" in r3["reply"]
+          and r3["sources"] == [], r3["reply"])
+    r4 = activity.answer("这些是你做的吗？", unrelated)
+    check("泛指归属不无条件认领",
+          "如果你指" in r4["reply"] and "无关的字数统计工具" in r4["reply"]
+          and "是的，我" not in r4["reply"], r4["reply"])
+
+
 def t_ownership_matches():
     d, rt = fresh()
     try:
@@ -502,6 +533,45 @@ def t_quote_full_text():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_quote_private_shell():
+    d, rt = fresh()
+    try:
+        from karen import payload as _p
+        pub = rt.store.append("user_message", "user", "human_testimony",
+                              {"text": "PUBLIC_QUOTE_OK"})
+        priv = rt.store.append("user_message", "user", "human_testimony",
+                               {"text": "SYNTHETIC_QUOTE_PRIVATE", "private": True})
+        shell = rt.store.append("user_message", "user", "human_testimony",
+                                {"text": "SYNTHETIC_QUOTE_PRIVATE",
+                                 "meta": {"source_event": priv}})
+        row = rt.store.conn.execute(
+            "SELECT payload FROM events WHERE id=?", (shell,)).fetchone()
+        p = json.loads(row["payload"])
+        check("原话壳被 canonical 判为私人",
+              _p.event_private(rt.store.conn, p), str(p))
+        g = Gen([{"intent": "question", "purpose": "recall", "topic": "原话",
+                  "reference": "previous_statement", "discourse": "quotation",
+                  "need": "none", "focus": "用户上一句", "understanding": "问原话"}], [])
+        chat = LocalChat(rt, g, None, None)
+        r = chat.say("我刚才说的原话是什么？")
+        check("原话引用跳过私密壳并向前找公开来源",
+              r.get("expression_quality") == "grounded_quote"
+              and r.get("quote_event") == pub and "PUBLIC_QUOTE_OK" in r["reply"]
+              and "SYNTHETIC_QUOTE_PRIVATE" not in r["reply"],
+              f"{r.get('quote_event')}/{pub}/{r['reply'][:50]}")
+        turns = _p.recent_turns(rt.store, 40)
+        blob = json.dumps(turns, ensure_ascii=False)
+        check("公开投影不复活私密用户壳",
+              "SYNTHETIC_QUOTE_PRIVATE" not in blob and "PUBLIC_QUOTE_OK" in blob,
+              blob[:100])
+        meta = chat._last_assistant_meta()
+        check("原话输出 meta 指向公开来源",
+              meta.get("quote_event") == pub and "SYNTHETIC_QUOTE_PRIVATE" not in json.dumps(
+                  meta, ensure_ascii=False), str(meta)[:100])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 def t_private_history_filtered():
     d, rt = fresh()
     try:
@@ -524,6 +594,10 @@ def t_private_history_filtered():
                         {"text": "貌似公开", "meta": {"topic": "PUBLIC_LAUNDER",
                                                   "position": "PUBLIC_LAUNDER",
                                                   "source_event": priv_u}})
+        rt.store.append("assistant_message", "karen", "self_report",
+                        {"text": "引用外壳", "meta": {"topic": "QUOTE_LAUNDER",
+                                                  "position": "QUOTE_LAUNDER",
+                                                  "quote_event": priv_u}})
         cur = rt.store.conn.execute(
             "SELECT MAX(id) m FROM events").fetchone()["m"]
         facts = chat._dialog_facts(cur)
@@ -540,6 +614,10 @@ def t_private_history_filtered():
               meta.get("topic") == "PUBLIC_TOPIC", str(meta)[:80])
         check("私密引用不能借公开meta洗白", chat._last_assistant_meta(before=cur).get("topic")
               != "PUBLIC_LAUNDER", str(meta)[:80])
+        check("quote_event 私密引用也被过滤",
+              "QUOTE_LAUNDER" not in blob
+              and chat._last_assistant_meta(before=cur).get("topic") != "QUOTE_LAUNDER",
+              str(meta)[:80])
         prev = chat._previous_user_event(cur)
         check("回忆向前找公开发言", prev and prev[1] == "PUBLIC_EARLIER_OK", str(prev))
         ctx = chat._judged_context("就刚才那句话，原话是什么？",
@@ -922,8 +1000,9 @@ def t_authority_objects():
 
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
-    t_activity_query(); t_activity_states(); t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
+    t_activity_query(); t_activity_states(); t_activity_ownership_guard(); t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
     t_pending_confirmation(); t_recall_event_id(); t_grounded_quote(); t_quote_full_text()
+    t_quote_private_shell()
     t_private_history_filtered()
     t_audit_regressions(); t_permission_reexpression(); t_authority_objects()
     t_frame_invariants(); t_frame_invariants_say()

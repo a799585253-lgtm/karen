@@ -501,29 +501,7 @@ class LocalChat:
 
     def _meta_private(self, meta: dict) -> bool:
         """meta 本身或它引用的来源事件是私人，就不能借公开外壳复活。"""
-        if payload._private(meta):
-            return True
-        ids = []
-        for k in ("source_event", "source_event_id", "quoted_event", "quoted_event_id"):
-            v = meta.get(k)
-            if isinstance(v, int):
-                ids.append(v)
-        for k in ("referenced_event_ids", "references", "refs"):
-            v = meta.get(k)
-            if isinstance(v, list):
-                ids.extend(x for x in v if isinstance(x, int))
-        for eid in ids[:20]:
-            row = self.rt.store.conn.execute(
-                "SELECT payload FROM events WHERE id=?", (eid,)).fetchone()
-            if not row:
-                continue
-            try:
-                p = json.loads(row["payload"])
-            except Exception:                        # noqa: BLE001
-                continue
-            if isinstance(p, dict) and payload._private(p):
-                return True
-        return False
+        return payload.event_private(self.rt.store.conn, {"meta": meta})
 
     def _last_assistant_meta(self, before: int | None = None) -> dict:
         q = ("SELECT payload FROM events WHERE kind='assistant_message'"
@@ -534,7 +512,7 @@ class LocalChat:
                 p = json.loads(row["payload"])
             except Exception:                        # noqa: BLE001
                 continue
-            if not isinstance(p, dict) or payload._private(p):
+            if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
             if not m or self._meta_private(m):
@@ -552,7 +530,7 @@ class LocalChat:
                 p = json.loads(row["payload"])
             except Exception:                        # noqa: BLE001
                 continue
-            if not isinstance(p, dict) or payload._private(p):
+            if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
             fr = m.get("frame") if isinstance(m.get("frame"), dict) else {}
@@ -575,7 +553,7 @@ class LocalChat:
                 p = json.loads(r["payload"])
             except Exception:                        # noqa: BLE001
                 continue
-            if not isinstance(p, dict) or payload._private(p):
+            if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             if r["kind"] == "user_message":
                 t = (p.get("text") or "").strip()
@@ -601,7 +579,7 @@ class LocalChat:
                 p = json.loads(row["payload"])
             except Exception:                        # noqa: BLE001
                 continue
-            if not isinstance(p, dict) or payload._private(p):
+            if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             text = (p.get("text") or "").strip()
             if text:
@@ -621,7 +599,7 @@ class LocalChat:
                 p = json.loads(row["payload"])
             except Exception:                        # noqa: BLE001
                 continue
-            if not isinstance(p, dict) or payload._private(p):
+            if not isinstance(p, dict) or payload.event_private(self.rt.store.conn, p):
                 continue
             m = p.get("meta") if isinstance(p.get("meta"), dict) else {}
             if m and self._meta_private(m):

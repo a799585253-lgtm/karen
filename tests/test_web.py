@@ -411,6 +411,10 @@ def ui_private_projection() -> str:
                 "assistant_message", "karen", "self_report",
                 {"text": "UI_PRIVATE_SHELL", "meta": {"source_event": ids["private_true"]}},
                 episode="talk")
+            ids["user_shell"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PRIVATE_USER_SHELL",
+                 "meta": {"source_event": ids["private_true"]}}, episode="web")
             ids["public1"] = rt.store.append(
                 "user_message", "user", "human_testimony",
                 {"text": "UI_PUBLIC_ONE"}, episode="web")
@@ -441,6 +445,7 @@ def ui_private_projection() -> str:
         assert "UI_PRIVATE_VISIBILITY" not in texts
         assert "UI_PRIVATE_SPACE" not in texts
         assert "UI_PRIVATE_SHELL" not in texts
+        assert "UI_PRIVATE_USER_SHELL" not in texts
         assert "UI_PRIVATE_ACTIVITY_SENTINEL" not in texts
         assert "UI_PRIVATE_ACTIVITY_SENTINEL" not in acts
         assert "UI_PUBLIC_ONE" in texts and "UI_PUBLIC_ACTIVITY" in acts

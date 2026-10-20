@@ -69,7 +69,8 @@ def _refs_private_conn(con, meta) -> bool:
     if not isinstance(meta, dict):
         return False
     ids = []
-    for k in ("source_event", "source_event_id", "quoted_event", "quoted_event_id"):
+    for k in ("source_event", "source_event_id", "quoted_event", "quoted_event_id",
+              "quote_event", "quote_event_id"):
         v = meta.get(k)
         if isinstance(v, int):
             ids.append(v)

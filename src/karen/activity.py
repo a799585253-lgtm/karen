@@ -11,8 +11,8 @@ import re
 from . import payload
 
 
-def _project_fact(p: dict) -> dict | None:
-    if not isinstance(p, dict) or payload._private(p or {}):
+def _project_fact(p: dict, con) -> dict | None:
+    if not isinstance(p, dict) or payload.event_private(con, p):
         return None
     pid = p.get("id")
     if not pid:
@@ -49,7 +49,7 @@ def recent(store, projects=None, *, limit: int = 8) -> list[dict]:
     facts: list[dict] = []
     ps = projects.list() if hasattr(projects, "list") else (projects or [])
     for p in ps[:20]:
-        f = _project_fact(p)
+        f = _project_fact(p, con)
         if f:
             facts.append(f)
 
@@ -121,6 +121,30 @@ def recent(store, projects=None, *, limit: int = 8) -> list[dict]:
     return out[:limit]
 
 
+def _bigrams(s: str) -> set[str]:
+    s = re.sub(r"\s+", "", s or "")
+    return {s[i:i + 2] for i in range(max(0, len(s) - 1)) if s[i:i + 2]}
+
+
+def _project_matches(q: str, projects: list[dict]) -> tuple[list[dict], int]:
+    """按标题/正文二元组匹配；返回最高分候选与分数。"""
+    scores = []
+    for f in projects:
+        name = f"{f.get('title') or ''}{f.get('text') or ''}"
+        score = len(_bigrams(name) & _bigrams(q))
+        scores.append((score, f))
+    best = max((s for s, _ in scores), default=0)
+    return [f for s, f in scores if s == best and s >= 2], best
+
+
+def _named_target(q: str) -> bool:
+    # 有“项目/工具/资料/索引…”这类对象名词、且不是泛指最近成果/泛问时，按具名处理。
+    if re.search(r"(最近|刚才).{0,8}(完成|做完)|完成什么", q or ""):
+        return False
+    return bool(re.search(r"(项目|任务|工具|页面|索引|报告|作品|资料|功能|脚本|程序|应用|游戏|文档)",
+                          q or ""))
+
+
 def _project_line(f: dict) -> str:
     status = f.get("status")
     title = f.get("title") or "未命名项目"
@@ -146,31 +170,42 @@ def answer(text: str, facts: list[dict]) -> dict:
         return {"reply": "记录里没有可核对的实际活动，我不编。", "sources": []}
     projects = [f for f in facts if f.get("source_project")]
     q = text or ""
-    matched = []
-    if "工作资料" in q:
-        matched = [f for f in projects
-                   if "工作资料" in (f.get("title", "") + f.get("text", ""))]
-    if not matched:
-        # 项目名至少两个字的重叠；不靠单个“项目/资料”之类泛词硬匹配。
-        for f in projects:
-            name = f.get("title") or ""
-            grams = {name[i:i + 2] for i in range(max(0, len(name) - 1))}
-            if sum(1 for g in grams if g and g in q) >= 2:
-                matched.append(f)
-    if re.search(r"(是不是你|是你).{0,12}(做|整理|完成)|你(?:做|整理|完成)的", q):
-        done = [f for f in (matched or projects) if f.get("status") == "done"]
-        if done:
+    candidates, best = _project_matches(q, projects)
+    ownership = bool(re.search(
+        r"(是不是你|是你).{0,12}(做|整理|完成)|你(?:做|整理|完成)的", q))
+
+    if ownership:
+        done = [f for f in candidates if f.get("status") == "done"]
+        if len(candidates) == 1 and len(done) == 1:
             f = done[0]
             return {"reply": "是的，我" + _project_line(f) + "。",
                     "sources": [f.get("source_project")]}
-        return {"reply": "记录里没有对应完成项目；我不把计划说成做过。",
-                "sources": []}
+        if len(candidates) > 1:
+            names = "、".join(f"「{f.get('title')}」" for f in candidates[:3])
+            return {"reply": f"记录里有几个相近项目：{names}；我无法确认你指哪一个，"
+                             "不替你认领。", "sources": []}
+        if candidates and not done:
+            f = candidates[0]
+            return {"reply": f"记录里「{f.get('title')}」还没完成，不能算完成成果。",
+                    "sources": [f.get("source_project")]}
+        if _named_target(q):
+            return {"reply": "记录里没有对应项目，我不把无关成果算成自己的。", "sources": []}
+        all_done = [f for f in projects if f.get("status") == "done"]
+        if all_done:
+            f = all_done[0]
+            return {"reply": f"如果你指「{f.get('title')}」，是我做的；"
+                             "如果你指别的，记录里没有对应项目。",
+                    "sources": [f.get("source_project")]}
+        return {"reply": "记录里没有对应完成项目；我不把计划说成做过。", "sources": []}
+
     if re.search(r"(最近|刚才).{0,8}(完成|做完)|完成什么", q):
         done = [f for f in projects if f.get("status") == "done"]
         if done:
             return {"reply": "最近" + "；".join(_project_line(f) for f in done[:2]) + "。",
                     "sources": [f.get("source_project") for f in done[:2]]}
-    chosen = (matched or projects or facts)[:3]
+        return {"reply": "记录里没有可核对的完成项目，我不编。", "sources": []}
+
+    chosen = (candidates or projects or facts)[:3]
     lines = []
     sources = []
     for f in chosen:
