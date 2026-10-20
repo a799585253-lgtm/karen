@@ -164,7 +164,10 @@ def project_loop_produces_artifact() -> str:
         ps = project.Projects(rt, w)
         p = ps.create("写一份房间观察", "验证闭环",
                       [{"id": "w", "tool": "workspace.write",
-                        "args": {"path": "notes/obs.md", "content": "薄荷土还湿。"}}],
+                        "args": {"path": "notes/obs.md", "content":
+                                 "# 房间观察\n\n## 现象\n薄荷土还湿，叶片挺立。\n\n"
+                                 "## 依据\n上次补水是昨天，土色偏深。\n\n"
+                                 "## 结论\n今天不补水，明早再看。\n"}}],
                       origin="seed", artifact="notes/obs.md")
         r = ps.advance(p["id"])
         assert r["ok"] and r["status"] == "done", r

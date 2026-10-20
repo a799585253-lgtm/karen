@@ -95,8 +95,30 @@ class Projects:
             return {"ok": True, "partial": True, "status": "running",
                     "done": res["done"], "pending": res.get("pending")}
         if res["ok"]:
-            p["status"] = "done"
             art = p.get("artifact")
+            art_path = os.path.join(self.rt.workspace.root, art) if art else ""
+            body = ""
+            if art and os.path.exists(art_path):
+                body = open(art_path, encoding="utf-8").read().strip()
+            lines = [l for l in body.splitlines() if l.strip()]
+            # 验收：工件必须真的回答了这个缺口，而不是一段空泛笔记。
+            ok_art = len(body) >= 60 and len(lines) >= 3 and (
+                p["why"][:8] in body
+                or sum(w in body for w in ("依据", "结论", "下一步", "因为", "所以")) >= 2)
+            if not ok_art:
+                p["status"] = "blocked"
+                p["failures"].append({"step": "artifact_check", "at": time.time(),
+                                      "error": f"工件过于单薄（{len(body)} 字/{len(lines)} 行）"})
+                p["next_steps"] = ["补上依据与结论，重新生成工件"]
+                self.rt.store.append("notice", "karen", "self_report",
+                                     {"kind": "project_failed", "project": pid,
+                                      "text": f"项目未通过自检：{p['title']}（工件单薄）"},
+                                     episode="life")
+                self.save(p)
+                return {"ok": False, "status": p["status"], "result": res,
+                        "artifact_ok": False}
+            p["status"] = "done"
+            p["artifact_ok"] = True
             if art and os.path.exists(os.path.join(self.rt.workspace.root, art)):
                 n = self.wiki.write(f"project-{pid}", p["title"],
                                     f"项目产出：`{art}`\n\n起因：{p['why']}",

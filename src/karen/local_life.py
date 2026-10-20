@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from . import payload, verify_work, will
 from .talk import Talker, _parse
@@ -33,7 +34,10 @@ class LocalChat:
                          for t in turns)
         ctx = self.wiki.context(text, k=2, max_chars=400)
         acts = payload.activity_digest(self.rt.store, 3)
+        rules = self._active_rules()
         parts = []
+        if rules:
+            parts.append("你必须遵守的措辞规矩：\n" + "\n".join(f"- {r}" for r in rules[:4]))
         if hist:
             parts.append("最近对话：\n" + hist)
         if acts:
@@ -47,13 +51,24 @@ class LocalChat:
         r = self.gen.generate(
             "把用户这句话拆成意图，只输出 JSON："
             '{"intent":"chat|work|correct|revoke|question","target":"",'
-            '"claim":"","temporary":false,"understanding":"一句话"}',
-            f"用户说：{text}", max_tokens=120, temperature=0.2)
+            '"action":"","claim":"","temporary":false,"understanding":"一句话"}',
+            f"用户说：{text}", max_tokens=140, temperature=0.2)
         u = _parse(r["text"])
         if not u.get("valid"):
             u = {"valid": True, "intent": "chat", "target": None, "action": None,
                  "claim": "", "temporary": False,
                  "understanding": (r["text"] or "")[:60]}
+        # 明确写在句子里的 workspace 相对路径优先：小模型常漏字段，路径是可核对的硬信息。
+        m = re.search(r"([\w\-./]+\.(?:md|txt|json|py))", text)
+        if m and ".." not in m.group(1) and not m.group(1).startswith("/"):
+            u["target"] = m.group(1)
+            if u.get("intent") in (None, "", "chat", "question"):
+                u["intent"] = "work"
+        # 纠正/撤销是内核对用户的承诺，不能依赖小模型分类对不对。
+        if re.search(r"(撤销|收回|取消刚才|刚才那条不算)", text):
+            u["intent"] = "revoke"
+        elif re.search(r"(记住|以后[^。]{0,12}(不要|别|改说|叫|说))", text):
+            u["intent"] = "correct"
         return u
 
     # ------------------------------------------------------------ work (local)
@@ -70,7 +85,8 @@ class LocalChat:
                     "verdict": "accept"}
 
         out = self.gen.generate(
-            "把材料压成三条要点，每条以 '- ' 开头、不少于 6 字，只输出要点本身。",
+            "从材料里挑出最重要的三条信息。每条先原样抄一句材料里的句子（逐字照抄，不改写），"
+            "再用 '- ' 开头单独一行。不要补充材料里没有的内容。",
             f"任务：{text}\n\n材料：\n{material[:1200]}", max_tokens=260)
         text_out = (out["text"] or "").strip()
 
@@ -86,6 +102,16 @@ class LocalChat:
                 return {"ok": None, "reason": "审查输出不可解析"}
 
         res = verify_work.check(text_out, material, text, reviewer=reviewer)
+        if res["verdict"] != "pass":
+            # 一次有界返修：要求逐条照抄材料原句片段，仍不过就如实判失败。
+            fix = self.gen.generate(
+                "把下面的总结改写成三条要点，每条以 '- ' 开头、至少 8 个字，"
+                "并且必须照抄材料里连续的一小段原话（不要改写那一段）。只输出要点。",
+                f"材料：\n{material[:900]}\n\n原总结：\n{text_out[:400]}", max_tokens=240)
+            fixed = (fix["text"] or "").strip()
+            res2 = verify_work.check(fixed, material, text, reviewer=reviewer) if fixed else res
+            if res2["verdict"] == "pass":
+                text_out, res = fixed, res2
         ok = res["verdict"] == "pass"
         path = None
         if ok:
@@ -95,6 +121,32 @@ class LocalChat:
             self.rt.workspace.execute("write", path, {"content": text_out})
         return {"ok": ok, "check": verify_work.describe(res), "path": path,
                 "verdict": "accept", "text": text_out}
+
+    # ------------------------------------------------------------ rules
+    def _active_rules(self) -> list[str]:
+        rows = self.rt.store.conn.execute(
+            "SELECT claim FROM boundaries WHERE status='active' AND object_id='language'"
+        ).fetchall()
+        return [r["claim"] for r in rows if r["claim"]]
+
+    def _language_rule(self, text: str, revoke: bool = False) -> tuple[str, str]:
+        """措辞类纠正没有世界对象，单独存一条语言规则；重启后仍生效。"""
+        if revoke:
+            n = self.rt.store.conn.execute(
+                "UPDATE boundaries SET status='revoked'"
+                " WHERE status='active' AND object_id='language'").rowcount
+            self.rt.store.append("correction", "user", "human_testimony",
+                                 {"revoked": n, "scope": "language"}, episode="talk")
+            return "撤销约定", (f"撤销了 {n} 条措辞规则" if n else "没有生效中的措辞规则")
+        with self.rt.store.tx():
+            self.rt.store.conn.execute(
+                "INSERT INTO boundaries(at, object_id, action, note, origin, kind, status, claim)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (self.rt.clock.now(), "language", "speak", text[:200], "user",
+                 "requirement", "active", text[:200]))
+            self.rt.store.append("correction", "user", "human_testimony",
+                                 {"text": text[:200], "scope": "language"}, episode="talk")
+        return "记下这条规矩", f"以后按「{text[:40]}」来说"
 
     # ------------------------------------------------------------ say
     def say(self, text: str) -> dict:
@@ -106,16 +158,27 @@ class LocalChat:
 
         if u["intent"] == "work":
             target = u.get("target") or None
-            d = will.decide(self.rt.store, self.rt.clock, request=text,
-                            target=target, cost_units=2)
-            if d["verdict"] != "accept":
-                decision = f"{d['verdict']}：{d['reason']}"
+            running = self.projects.list(status="running") if self.projects else []
+            if running:
+                # 手上项目没做完：先协商，不叠新活，也不假装没看见。
+                decision = (f"negotiate：我手上的「{running[0]['title']}」还没做完，"
+                            f"先让我做到一个停点")
             else:
-                work = self._local_work(text, target)
-                decision = "接受并完成" if work["ok"] else "接受但未通过验收"
-                extra = f"执行结果：{work['check']}"
+                d = will.decide(self.rt.store, self.rt.clock, request=text,
+                                target=target, cost_units=0)   # 本地推理不消耗云端单位
+                if d["verdict"] != "accept":
+                    decision = f"{d['verdict']}：{d['reason']}"
+                else:
+                    work = self._local_work(text, target)
+                    decision = "接受并完成" if work["ok"] else "接受但未通过验收"
+                    extra = f"执行结果：{work['check']}"
         elif u["intent"] in ("correct", "revoke"):
-            decision, extra = self.talker._decide(u, text)
+            ids, _ = self.talker._vocab()
+            if (u.get("target") or "") in ids:
+                decision, extra = self.talker._decide(u, text)
+            else:
+                decision, extra = self._language_rule(
+                    u.get("claim") or text, revoke=(u["intent"] == "revoke"))
 
         prompt = self._context(text) or "（没有更多背景）"
         r = self.gen.generate(SYSTEM, f"{prompt}\n\n用户刚才说：{text}\n\n你的决定：{decision}"

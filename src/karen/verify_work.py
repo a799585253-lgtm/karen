@@ -155,6 +155,22 @@ def format_check(text: str, reqs: list[dict]) -> dict:
     return {"ok": not problems, "problems": problems, "bullets": len(bullets)}
 
 
+def _norm_chars(text: str) -> str:
+    return "".join(c for c in (text or "") if c not in STOP and not c.isspace())
+
+
+def _quotes_source(line: str, source: str, n: int = 4) -> bool:
+    """行内至少有 n 个连续字在原文里原样出现过。
+
+    中文短句的 trigram 覆盖率天然偏低，改写句会被误判成"无依据"；
+    但照抄的短语是可核对的硬证据，所以给一条更窄的兜底。
+    """
+    a, b = _norm_chars(line), _norm_chars(source)
+    if len(a) < n or len(b) < n:
+        return False
+    return any(a[i:i + n] in b for i in range(len(a) - n + 1))
+
+
 def grounding(text: str, source: str) -> dict:
     """Character-trigram overlap. Crude, but it catches invention rather than
     style: a sentence whose vocabulary appears nowhere in the source is flagged.
@@ -166,7 +182,7 @@ def grounding(text: str, source: str) -> dict:
         g = _grams(ln)
         if g:
             hit = len(g & src) / len(g)
-            if hit < 0.20:
+            if hit < 0.20 and not _quotes_source(ln, source):
                 unsupported.append({"text": ln[:60], "overlap": round(hit, 2)})
     for num in NUM.findall(text or ""):
         if num not in src_nums:
