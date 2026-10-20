@@ -376,8 +376,8 @@ class LocalChat:
                  "说话者角色：用户=当前发言者；凯伦=回复者。",
                  f"已核准立场（不能改）：{j.get('position')}"]
         if j.get("stance") == "permission_scope":
-            facts.append("授权事实：用户批准新增目录/token/工具权限；凯伦是申请者，"
-                         "可以申请、协商，也可以现在不申请；不能给用户发权限；假设不产生 grant。")
+            facts.append("角色事实（只是背景，不要逐条复述）：用户有批准权；"
+                         "凯伦是申请者；不创建新授权。")
             facts.append("主体约束：用户不批准时，继续使用现有范围的是凯伦（我），"
                          "不是用户；正确说法是“你不批准，我就继续用现有范围”，"
                          "不能说“你可以继续用现有范围/现有权限”。")
@@ -414,8 +414,8 @@ class LocalChat:
             facts.append("参与约束：必须用第一人称说明这是凯伦自己的安排；"
                          "可以先陪一会儿，但之后要继续做自己的事，不把任务推给用户。")
         if j.get("stance") == "permission_scope":
-            facts.append("角色约束：必须明确用户有批准权；凯伦可以申请/协商，"
-                         "也可以现在不申请，但不能给用户发授权；不假设自己已经获批。")
+            facts.append("回答约束：只回答当前问法，不展开完整权利章程；"
+                         "当前问“不批准怎么办”时只说明凯伦继续现有范围。")
         facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
         facts.append(f"冲突：{conflict}")
         prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
@@ -766,6 +766,8 @@ class LocalChat:
                          "不要输出“你可以继续用现有范围/现有权限”这类把执行主体写成用户的句子。"
                          "假设不创建 grant/boundary/承诺。"
                          "私人内容分享是另一件事。")
+            parts.append("表达要求：只回答当前问法，不把整段制度/权利清单倒给用户；"
+                         "问“不批准怎么办”就只说凯伦继续现有范围；问“谁批准谁”才说明批准关系。")
         if "privacy" in needs:
             fr = u.get("frame") or {}
             if fr.get("visibility") == "public":
@@ -1477,6 +1479,7 @@ class LocalChat:
         repair_attempts = 0
         expression_quality = "normal"
         reexpressed = ""
+        second = ""
         if u["intent"] in ("chat", "question"):
             conflict = ("empty_reply" if raw_reply.strip() in ("", "……")
                         else self._expression_conflict(text, u, j, raw_reply, snap, commits, uid))
@@ -1484,10 +1487,12 @@ class LocalChat:
                 repair = conflict
                 reexp = self._reexpress(text, u, j, raw_reply, conflict, snap, commits, uid)
                 repair_attempts = 1
-                if reexp and reexp.strip() not in ("", "……") and not self._expression_conflict(
-                        text, u, j, reexp, snap, commits, uid):
+                second = ("empty_reply" if not reexp.strip() or reexp.strip() == "……"
+                          else self._expression_conflict(
+                              text, u, j, reexp, snap, commits, uid))
+                reexpressed = reexp.strip()
+                if reexp and reexp.strip() not in ("", "……") and not second:
                     reply = reexp
-                    reexpressed = reexp
                     expression_quality = "reexpressed"
                 else:
                     prev = self._previous_user_text(uid) if j.get("stance") == "recall_recent" else ""
@@ -1513,6 +1518,7 @@ class LocalChat:
                 "visibility_basis": u.get("visibility_basis"),
                 "resolution": j.get("basis"), "raw_reply": raw_reply[:240],
                 "reexpressed_reply": reexpressed[:240],
+                "reexpression_conflict": second,
                 "repair_attempts": repair_attempts,
                 "expression_quality": expression_quality}
         if repair:
@@ -1522,6 +1528,7 @@ class LocalChat:
                                   "stance": j.get("stance"), "event": uid,
                                   "raw": raw_reply[:240], "final": reply[:240],
                                   "reexpressed": reexpressed[:240],
+                                  "candidate_conflict": second,
                                   "attempts": repair_attempts,
                                   "quality": expression_quality},
                                  episode="talk")
@@ -1533,6 +1540,7 @@ class LocalChat:
                 "work": work, "seconds": r["seconds"], "local": True,
                 "repair": repair, "raw_reply": raw_reply,
                 "reexpressed_reply": reexpressed,
+                "reexpression_conflict": second,
                 "repair_attempts": repair_attempts,
                 "expression_quality": expression_quality,
                 "u": {"discourse": u.get("discourse"), "purpose": u.get("purpose"),

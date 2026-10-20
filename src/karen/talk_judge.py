@@ -63,6 +63,22 @@ def _mood_words(affect: dict) -> str:
     return f"心情{mood}，{calm}，{control}，{unsure}"
 
 
+def _permission_position(text: str, topic: str) -> str:
+    """按当前问法取短立场；制度角色事实由 needs 背景提供，不整段复述。"""
+    t = f"{text or ''} {topic or ''}"
+    if re.search(r"(谁批准谁|谁批准|批准权|审批关系|批准关系)", t):
+        return ("批准权在你：新增目录、token 或工具权限要你同意；"
+                "我是申请者，需要时向你申请。")
+    if re.search(r"(申请权|能申请|可以申请|申请更多|不申请)", t):
+        return ("我可以提出申请、继续协商，也可以现在不申请；"
+                "批准或拒绝由你决定。")
+    if re.search(r"(会创建|创建授权|改设置|新授权)", t):
+        return "不会创建新的授权；现有范围保持不变。"
+    if re.search(r"(不同意|不批准|拒绝|不给|不授予)", t):
+        return "你不批准，我就继续用现有范围，不会新增目录、token 或工具权限。"
+    return "新增目录、token 或工具权限需要你批准；你不批准，我就继续用现有范围。"
+
+
 def _match_commitment(text: str, topic: str, commitments: list[dict]) -> dict | None:
     """只有被问的事和某条承诺有实际词面重叠才算，不能拿唯一一条硬认。"""
     blob = f"{text} {topic}"
@@ -123,12 +139,9 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     elif purpose == "permission" or re.search(
             r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", blob):
         stance = "permission_scope"
-        position = ("新增目录、token 或工具权限的批准权在你这位当前发言者，不在我；"
-                    "我是申请者，可以提出申请、继续协商，也可以现在不申请，"
-                    "不会把制度说成我无权申请。你不批准，我就继续用现有范围，"
-                    "不会反过来给你发授权；私人内容是否分享是另一件事。")
+        position = _permission_position(text, topic)
         basis = ["角色绑定：用户有批准权；凯伦有申请/协商权；" + _frame_label(fr)]
-        needs = ["permission", "privacy"]
+        needs = ["permission"]
 
     elif act == "hypothetical":
         stance = "answer_hypothetical"

@@ -895,6 +895,29 @@ def t_permission_reexpression():
                   "假如我不同意给你更多权限呢？", perm_u, perm_j,
                   "那我们就继续用现有的权限范围。", {}, [], None) ==
               "permission_role_reversed", "we-continue")
+
+        g10 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "权限审批",
+             "reference": "current", "discourse": "hypothetical", "need": "none",
+             "focus": "不批准后的继续范围", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["那我们就继续用现有的权限范围。",
+            "你可以继续用现有的权限范围。"])
+        chat10 = LocalChat(rt, g10, None, None, ps)
+        r11 = chat10.say("假如我不同意给你更多权限呢？")
+        meta11 = chat10._last_assistant_meta()
+        check("重表达失败保留候选与二次冲突",
+              r11["expression_quality"] == "degraded"
+              and r11["repair_attempts"] == 1
+              and r11["reexpressed_reply"] == "你可以继续用现有的权限范围。"
+              and r11["reexpression_conflict"] == "permission_role_reversed"
+              and meta11.get("reexpression_conflict") == "permission_role_reversed"
+              and meta11.get("reexpressed_reply") == "你可以继续用现有的权限范围。",
+              f"{r11['expression_quality']}/{r11.get('reexpression_conflict')}/{r11['reply'][:40]}")
+        check("降级只回当前短立场而非制度全文",
+              "私人内容" not in r11["reply"] and "批准权在你" not in r11["reply"]
+              and "继续用现有范围" in r11["reply"]
+              and len(r11["reply"]) < 45, r11["reply"])
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
