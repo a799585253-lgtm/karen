@@ -108,6 +108,12 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
             basis = ["用户表达了边界"]
         needs = ["records"]
 
+    elif purpose == "recall":
+        stance = "recall_recent"
+        position = "我按当前这句之前的实际发言原样说，不把现在的问句当证据。"
+        basis = ["按事件 id 取当前这句之前的用户发言"]
+        needs = ["recent", "records"]
+
     elif purpose == "state_query" or re.search(
             r"(心情|情绪|感觉|你怎么样|你还好吗|背状态表|没有情绪)", blob):
         stance = "state_report"
