@@ -95,6 +95,27 @@ def main():
           and captured.get("data_file") == eff["data"]
           and captured.get("out_dir") == eff["out"], str(captured)[:110])
 
+    import tempfile
+    cfg2 = yaml.safe_load(open(gen_p, encoding="utf-8"))
+    cfg2["lora"]["r"] = 4
+    d2 = tempfile.mkdtemp(prefix="KAREN_CFG2_")
+    p2 = os.path.join(d2, "c.yaml")
+    with open(p2, "w", encoding="utf-8") as f:
+        yaml.safe_dump(cfg2, f, allow_unicode=True)
+    captured.clear()
+    old_argv = sys.argv
+    try:
+        train_gen.train = stub
+        sys.argv = ["train_gen.py", "--config", p2, "--steps", "2"]
+        rc = train_gen.main()
+    finally:
+        train_gen.train = old_train
+        sys.argv = old_argv
+        shutil.rmtree(d2, ignore_errors=True)
+    check("配置 lora.r 变更进入调用实参",
+          rc == 0 and captured.get("lora_r") == 4
+          and captured.get("pos", (None, None))[1] == 2, str(captured)[:110])
+
     for name, mut in [
         ("缺字段", lambda c: c.pop("training")),
         ("bool 冒充 int", lambda c: c["lora"].__setitem__("r", True)),
