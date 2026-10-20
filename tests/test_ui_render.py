@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from html import unescape
+from html.parser import HTMLParser
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
@@ -65,6 +68,56 @@ def dump_dom(url: str, budget_ms: int = 9000) -> str:
     return dom
 
 
+class RegionText(HTMLParser):
+    """只收集指定 id 元素的可见文本，避免把侧栏同一事实算成聊天重复。"""
+    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+             "link", "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self, target: str):
+        super().__init__()
+        self.target = target
+        self.active = False
+        self.depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if not self.active and dict(attrs).get("id") == self.target:
+            self.active = True
+            self.depth = 1
+            return
+        if self.active and tag not in self._VOID:
+            self.depth += 1
+
+    def handle_startendtag(self, tag, attrs):
+        if not self.active and dict(attrs).get("id") == self.target:
+            self.active = False
+
+    def handle_endtag(self, tag):
+        if self.active:
+            self.depth -= 1
+            if self.depth <= 0:
+                self.active = False
+
+    def handle_data(self, data):
+        if self.active:
+            self.parts.append(data)
+
+    def text(self) -> str:
+        return "".join(self.parts)
+
+
+def region_text(dom: str, target: str) -> str:
+    p = RegionText(target)
+    p.feed(dom)
+    return p.text()
+
+
+def dom_text(dom: str, target_id: str) -> str:
+    m = re.search(r'<[^>]*id="' + re.escape(target_id) + r'"[^>]*>(.*?)</',
+                  dom, re.S)
+    return unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else ""
+
+
 class Env:
     def __init__(self):
         self.dir = os.path.join("/tmp", f"karen-ui-{os.getpid()}")
@@ -100,14 +153,17 @@ def page_renders_each_message_once() -> str:
     e = Env()
     try:
         dom = dump_dom(e.url)
-        # The poll runs every 3s; with a 9s budget the page refreshed several
-        # times. A renderer that re-appends history would show 3 copies here.
-        n_unique = dom.count(UNIQUE)
-        n_repeat = dom.count(REPEAT)
-        assert n_unique == 1, f"{UNIQUE} 出现 {n_unique} 次"
-        assert n_repeat == 2, f"{REPEAT} 出现 {n_repeat} 次（两次相同输入应为两次）"
-        assert dom.count("现在没有接通模型（测试环境）") == 1
-        return f"轮询多轮后：唯一消息 1 次、重复输入 2 次、离线说明 1 次"
+        # 只数聊天区域；最近动作侧栏可以合法展示同一条 notice 事实。
+        chat = region_text(dom, "log")
+        n_unique = chat.count(UNIQUE)
+        n_repeat = chat.count(REPEAT)
+        n_notice = chat.count("现在没有接通模型（测试环境）")
+        total_notice = dom.count("现在没有接通模型（测试环境）")
+        assert n_unique == 1, f"{UNIQUE} 在聊天气泡出现 {n_unique} 次（应为 1）"
+        assert n_repeat == 2, f"{REPEAT} 在聊天气泡出现 {n_repeat} 次（应为 2）"
+        assert n_notice == 1, f"离线说明在聊天气泡出现 {n_notice} 次（应为 1；DOM 总计 {total_notice}，含合法最近动作）"
+        return (f"聊天气泡：唯一消息 {n_unique} 次、重复输入 {n_repeat} 次、"
+                f"离线说明 {n_notice} 次；DOM 总计 notice={total_notice}")
     finally:
         e.close()
 
@@ -116,10 +172,18 @@ def page_shows_configured_budget() -> str:
     e = Env()
     try:
         dom = dump_dom(e.url, budget_ms=6000)
-        assert "可用 9 次" in dom, "页面没有显示隔离账本的次数"
-        assert "700 分" in dom, "页面没有显示隔离账本的金额"
+        # 隔离账本本身是真实的 9 次 / 700 分；页面只展示次数与授权状态。
+        snap = e.hub.snapshot()
+        b = snap["budget"]
+        assert b["attempts"] == 0 and b["cap"] == 9 and b["left_attempts"] == 9, b
+        assert b["fen_cap"] == 700 and b["avail_fen"] == 700, b
+        budget_text = dom_text(dom, "budget")
+        assert "本地活动可用" in budget_text, "额度区没有区分本地活动"
+        assert "云端已授权" in budget_text, "额度区没有标出云端授权状态"
+        assert "已用 0/9 次" in budget_text, "额度区没有显示隔离账本的 0/9 次数"
         assert "463" not in dom and "30 次" not in dom, "页面读到了正式账本"
-        return "页面显示 9 次 / 700 分，未读正式账本"
+        return (f"DOM=「{budget_text}」；"
+                f"隔离账本 attempts={b['attempts']}/{b['cap']}，fen={b['avail_fen']}/{b['fen_cap']}")
     finally:
         e.close()
 
