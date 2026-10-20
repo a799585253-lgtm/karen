@@ -450,7 +450,17 @@ def preview_matches_actual_first_call() -> str:
         assert hashlib.sha256(CALLS[0].encode()).hexdigest() == pv["understand"]["sha256"]
         assert set(["decision", "evidence", "understanding"]).issubset(
             set(pv["reply"]["unknown"])), pv["reply"]
-        return "理解请求逐字一致（sha 相同）；回复阶段的未知字段已标明"
+        # 发送前记录了清单：阶段、类别、字数、sha，且 sha 与实际请求一致
+        rows = list(rt.store.conn.execute(
+            "SELECT payload FROM events WHERE kind='notice' ORDER BY id"))
+        egress = [json.loads(x["payload"]) for x in rows]
+        egress = [e for e in egress if e.get("kind") == "egress"]
+        assert len(egress) == 2, f"egress 记录 {len(egress)} 条"
+        assert egress[0]["stage"] == "understand" and egress[0]["sha256"] == \
+            pv["understand"]["sha256"], egress[0]
+        assert any(b["class"] == "current_user" for b in egress[0]["blocks"])
+        assert "text" not in egress[0], "egress 记录不应含原文"
+        return "理解请求逐字一致（sha 相同）；回复阶段未知字段标明；发送前有 egress 清单"
     finally:
         rt.close()
         shutil.rmtree(d, ignore_errors=True)
