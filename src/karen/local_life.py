@@ -355,7 +355,8 @@ class LocalChat:
             parts.append("当前功能状态：" + self._state_words())
         if "state_words" in needs:
             parts.append("真实功能状态：" + self._state_words()
-                         + "（自然表达，不报数值；不把它说成人类主观体验的证明，也不要否认自己有状态）")
+                         + "（自然表达，不报数值；不把它说成人类主观体验的证明，"
+                           "也不要用“没有具体情绪/没有情绪体验”否认当前状态）")
         if "relationship" in needs:
             parts.append("关系事实：" + self._relationship_words())
         if "debug" in needs:
@@ -896,7 +897,8 @@ class LocalChat:
                     reply = j["position"]
                     repair = "feedback_target_confused"
             if j["stance"] == "state_report" and re.search(
-                    r"(没有特定(的)?情绪|只是在背状态表|没有情绪|没有状态)", reply):
+                    r"(没有特定(的)?情绪|没有具体(的)?情绪|没有情绪体验|只是在背状态表|没有情绪|没有状态)",
+                    reply):
                 reply = j["position"]
                 repair = "state_denied"
             if j["stance"] == "clarify_ownership":
