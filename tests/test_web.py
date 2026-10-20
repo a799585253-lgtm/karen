@@ -165,7 +165,9 @@ def page_loads() -> str:
         # internal details must not be in the main view markup
         for bad in ("world_actions", "sqlite", "sha256", "decision_id"):
             assert bad not in html.lower(), bad
-        return f"{len(html)} 字节，主界面无内部字段"
+        assert "maxlength" not in html.lower(), "前端不应静默裁切输入"
+        assert "最多400字" in html and 'id="cnt"' in html, "缺少可见字数/上限提示"
+        return f"{len(html)} 字节，主界面无内部字段，输入上限可见且不裁切"
     finally:
         e.close()
 
@@ -383,6 +385,122 @@ def idle_ticks_do_not_call_model() -> str:
         e.close()
 
 
+def ui_private_projection() -> str:
+    e = Env(live=False).start()
+    try:
+        def add(rt):
+            ids = {}
+            ids["private_true"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PRIVATE_SENTINEL", "private": True})
+            ids["shared_false"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PRIVATE_SHARED", "shared": False})
+            ids["visibility"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PRIVATE_VISIBILITY", "visibility": "private"})
+            ids["space"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PRIVATE_SPACE", "space": "personal"})
+            ids["activity"] = rt.store.append(
+                "notice", "karen", "self_report",
+                {"kind": "project", "text": "UI_PRIVATE_ACTIVITY_SENTINEL",
+                 "visibility": "private"}, episode="life")
+            # 公开外壳引用私人来源，也必须过滤。
+            ids["shell"] = rt.store.append(
+                "assistant_message", "karen", "self_report",
+                {"text": "UI_PRIVATE_SHELL", "meta": {"source_event": ids["private_true"]}},
+                episode="talk")
+            ids["public1"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_PUBLIC_ONE"}, episode="web")
+            ids["same_a"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_SAME_TEXT"}, episode="web")
+            ids["same_b"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": "UI_SAME_TEXT"}, episode="web")
+            ids["public2"] = rt.store.append(
+                "notice", "karen", "self_report",
+                {"kind": "project", "text": "UI_PUBLIC_ACTIVITY"}, episode="life")
+            ids["bad_type"] = rt.store.append(
+                "user_message", "user", "human_testimony",
+                {"text": 12345}, episode="web")
+            for i in range(45):
+                rt.store.append("user_message", "user", "human_testimony",
+                                {"text": f"UI_PRIVATE_BULK_{i}", "private": True},
+                                episode="web")
+            return ids
+        ids = e.hub.call(add)
+        st, snap = e.get("/api/state")
+        assert st == 200
+        texts = [m["text"] for m in snap["messages"]]
+        acts = [a["text"] for a in snap["activity"]]
+        assert "UI_PRIVATE_SENTINEL" not in texts
+        assert "UI_PRIVATE_SHARED" not in texts
+        assert "UI_PRIVATE_VISIBILITY" not in texts
+        assert "UI_PRIVATE_SPACE" not in texts
+        assert "UI_PRIVATE_SHELL" not in texts
+        assert "UI_PRIVATE_ACTIVITY_SENTINEL" not in texts
+        assert "UI_PRIVATE_ACTIVITY_SENTINEL" not in acts
+        assert "UI_PUBLIC_ONE" in texts and "UI_PUBLIC_ACTIVITY" in acts
+        assert texts.count("UI_SAME_TEXT") == 2
+        ids_public = [m["id"] for m in snap["messages"] if m["text"] == "UI_SAME_TEXT"]
+        assert len(ids_public) == 2 and len(set(ids_public)) == 2
+        pos = [m["id"] for m in snap["messages"]]
+        assert pos == sorted(pos), pos
+        n = e.hub.call(lambda rt: rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events").fetchone()["c"])
+        assert n >= len(ids) + 1          # 私有事件仍在库里，只是不公开投影
+        assert "UI_PRIVATE" not in " ".join(m["text"] for m in snap["messages"])
+        return f"公开投影 {len(texts)} 条消息/{len(acts)} 条活动，私有 5 条与私人外壳均被过滤"
+    finally:
+        e.close()
+
+
+def input_length_contract() -> str:
+    e = Env(live=False).start()
+    try:
+        before = e.hub.call(lambda rt: rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE kind='user_message'").fetchone()["c"])
+        n0 = len(CALLS)
+        st, r = e.post("/api/say", {"text": "甲" * 458})
+        assert st == 400 and r.get("code") == "input_too_long", (st, r)
+        after = e.hub.call(lambda rt: rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE kind='user_message'").fetchone()["c"])
+        assert after == before, (before, after)
+        assert len(CALLS) == n0, f"超限仍调用模型 {len(CALLS)-n0}"
+        # 400 个 Unicode 码点（中文/emoji）在边界内，离线记录但不调用模型。
+        st2, r2 = e.post("/api/say", {"text": "🙂" * 400})
+        assert st2 == 200, (st2, r2)
+        assert e.hub.call(lambda rt: rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE kind='user_message'").fetchone()["c"]) == before + 1
+        return "458 字明确 400，零模型/零落库；400 个 emoji 成功记录"
+    finally:
+        e.close()
+
+
+def local_say_rejects_overlong() -> str:
+    import tempfile
+    from karen.local_life import LocalChat
+    from karen.runtime import Runtime
+    d = tempfile.mkdtemp(prefix="karen-input-")
+    rt = Runtime(d)
+    try:
+        chat = LocalChat(rt, None, None, None)
+        try:
+            chat.say("甲" * 401)
+        except Exception as e:                       # noqa: BLE001
+            assert type(e).__name__ == "InputTooLong", type(e)
+        else:
+            raise AssertionError("LocalChat.say 没有拒绝超限输入")
+        assert rt.store.conn.execute(
+            "SELECT COUNT(*) c FROM events WHERE kind='user_message'").fetchone()["c"] == 0
+        return "LocalChat.say 在理解/落库前拒绝 401 字"
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     check("W1", "页面可打开且不泄露内部字段", page_loads)
     check("W2", "对话走真实路径并落库", chat_round_trip)
@@ -396,6 +514,9 @@ def main():
     check("W10", "工作请求真的执行", work_request_actually_runs)
     check("W11", "预算来自配置账本并扣除占用", budget_reads_configured_ledger)
     check("W12", "纯休息 tick 不请求模型", idle_ticks_do_not_call_model)
+    check("W13", "公开消息/活动过滤私有与私人外壳", ui_private_projection)
+    check("W14", "输入超限明确拒绝且不静默截断", input_length_contract)
+    check("W15", "内核 say 在落库前拒绝超限", local_say_rejects_overlong)
     n = sum(1 for _, ok, _ in R if ok)
     print(f"\n{n}/{len(R)} passed")
     json.dump([{"id": i, "ok": ok, "detail": d} for i, ok, d in R],

@@ -22,11 +22,24 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import core, metering, spend as ledger
+from . import core, metering, spend as ledger, payload
 from .runtime import Runtime
 
 MAX_BODY = 32 * 1024
 DEFAULT_INTERVAL = 45.0
+
+
+def input_error(text: str) -> dict | None:
+    """API/页面共用输入契约：超限明确拒绝，绝不截断后冒充完整输入。"""
+    t = (text or "").strip()
+    if not t:
+        return {"error": "empty", "code": "empty"}
+    if len(t) > payload.MAX_INPUT_CHARS:
+        return {"error": f"输入 {len(t)} 字，超过 {payload.MAX_INPUT_CHARS} 字上限；"
+                         "请拆分，或把长内容放进工作区文件后按文件任务提交。",
+                "code": "input_too_long", "length": len(t),
+                "limit": payload.MAX_INPUT_CHARS}
+    return None
 
 
 def uuid_slug(text: str, n: int = 6) -> str:
@@ -470,8 +483,11 @@ class Hub:
 
     # ------------------------------------------------------------ actions
     def say(self, text: str) -> dict:
+        err = input_error(text)
+        if err:
+            return err
+        text_ = (text or "").strip()
         def job(rt):
-            text_ = text.strip()[:1000]
             if self.local:
                 return self.local_chat.say(text_, on_accept=self._project_receipt)
             if not self.live:
@@ -590,6 +606,87 @@ class Hub:
         self.activity_on = bool(on)
         return {"activity": self.activity_on}
 
+    def _public_message_rows(self, con, limit: int = 40) -> list[dict]:
+        """公开消息投影：统一私有判定，分页向前补足，异常 payload 跳过。"""
+        out: list[dict] = []
+        seen: set[int] = set()
+        before = None
+        while len(out) < limit:
+            q = ("SELECT id, occurred_at, kind, payload FROM events"
+                 " WHERE kind IN ('user_message','assistant_message','notice')")
+            args: list = []
+            if before is not None:
+                q += " AND id<?"
+                args.append(before)
+            q += " ORDER BY id DESC LIMIT 80"
+            rows = list(con.execute(q, args))
+            if not rows:
+                break
+            for r in rows:
+                eid = int(r["id"])
+                if eid in seen:
+                    continue
+                seen.add(eid)
+                try:
+                    p = json.loads(r["payload"])
+                except Exception:                    # noqa: BLE001
+                    continue
+                if not isinstance(p, dict) or payload.event_private(con, p):
+                    continue
+                text = p.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                role = ("user" if r["kind"] == "user_message" else
+                        "karen" if r["kind"] == "assistant_message" else "notice")
+                out.append({"id": eid, "at": r["occurred_at"], "role": role,
+                            "text": text})
+                if len(out) >= limit:
+                    break
+            before = int(rows[-1]["id"])
+            if len(rows) < 80:
+                break
+        return out
+
+    def _public_activity_rows(self, con, limit: int = 8) -> list[dict]:
+        """活动投影同样复用 event_private；私人 notice 不进入公开活动。"""
+        out: list[dict] = []
+        seen: set[int] = set()
+        before = None
+        while len(out) < limit:
+            q = ("SELECT id, occurred_at, payload FROM events"
+                 " WHERE ((kind='observation' AND producer='world')"
+                 "    OR (kind='notice' AND json_extract(payload,'$.kind') IN"
+                 "        ('project','project_done','project_failed','choose')))")
+            args: list = []
+            if before is not None:
+                q += " AND id<?"
+                args.append(before)
+            q += " ORDER BY id DESC LIMIT 80"
+            rows = list(con.execute(q, args))
+            if not rows:
+                break
+            for r in rows:
+                eid = int(r["id"])
+                if eid in seen:
+                    continue
+                seen.add(eid)
+                try:
+                    p = json.loads(r["payload"])
+                except Exception:                    # noqa: BLE001
+                    continue
+                if not isinstance(p, dict) or payload.event_private(con, p):
+                    continue
+                text = p.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                out.append({"at": r["occurred_at"], "text": text})
+                if len(out) >= limit:
+                    break
+            before = int(rows[-1]["id"])
+            if len(rows) < 80:
+                break
+        return out
+
     # ------------------------------------------------------------ reads
     def snapshot(self) -> dict:
         paused = stopped = False
@@ -602,27 +699,8 @@ class Hub:
                 meta = {r["key"]: r["value"] for r in con.execute("SELECT key,value FROM meta")}
                 paused = meta.get("paused") == "1"
                 stopped = meta.get("stopped") == "1"
-                activity = [
-                    {"at": r["at"], "text": r["text"]}
-                    for r in con.execute(
-                        "SELECT occurred_at AS at, json_extract(payload,'$.text') AS text"
-                        " FROM events"
-                        " WHERE ((kind='observation' AND producer='world')"
-                        "    OR (kind='notice' AND json_extract(payload,'$.kind') IN"
-                        "        ('project','project_done','project_failed','choose')))"
-                        "   AND json_extract(payload,'$.text') IS NOT NULL"
-                        " ORDER BY id DESC LIMIT 8")]
-                messages = [
-                    {"id": r["id"], "at": r["at"], "role": r["role"], "text": r["text"]}
-                    for r in con.execute(
-                        "SELECT id, occurred_at AS at, json_extract(payload,'$.text') AS text,"
-                        " CASE kind WHEN 'user_message' THEN 'user'"
-                        "      WHEN 'assistant_message' THEN 'karen'"
-                        "      ELSE 'notice' END AS role"
-                        " FROM events WHERE kind IN"
-                        " ('user_message','assistant_message','notice')"
-                        " AND COALESCE(json_extract(payload,'$.text'),'') <> ''"
-                        " ORDER BY id DESC LIMIT 40")]
+                activity = self._public_activity_rows(con, 8)
+                messages = self._public_message_rows(con, 40)
                 counts = {
                     "interests": con.execute("SELECT COUNT(*) c FROM interests").fetchone()["c"],
                     "questions": con.execute(
@@ -744,7 +822,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
   <div id="log"></div>
   <div id="hint" style="display:none;padding:8px 18px 0;font-size:12px;color:#7a5a2e;
     background:#fbf3e6;border-top:1px solid #e3cda6;line-height:1.5"></div>
-  <form id="f"><input id="t" placeholder="和她说点什么…" autocomplete="off" maxlength="1000">
+  <form id="f"><input id="t" placeholder="和她说点什么…（最多400字）" autocomplete="off">
+  <span id="cnt" style="font-size:11px;color:#8a8579;white-space:nowrap">0/400</span>
   <button class="primary" id="send">发送</button>
   <button type="button" id="mkproj" title="用工作区公开资料建索引">整理资料</button></form>
   <details id="pvbox" style="display:none;padding:0 18px 12px">
@@ -784,7 +863,8 @@ function bubble(cls,text){const d=document.createElement('div');d.className='msg
  d.textContent=text;log.appendChild(d);log.scrollTop=log.scrollHeight}
 function note(t){bubble('note',t)}
 async function j(url,opt){const r=await fetch(url,opt);
- if(!r.ok)throw new Error(await r.text());return r.json()}
+ if(!r.ok){const raw=await r.text();let msg=raw;try{const e=JSON.parse(raw);msg=e.error||raw}catch(_){}
+   throw new Error(msg)}return r.json()}
 let seen=new Set();
 const mk=$('#mkproj');
 if(mk){mk.onclick=async()=>{mk.disabled=true;
@@ -896,14 +976,21 @@ function showPreview(p){
 }
 $('#f').addEventListener('submit',async ev=>{
   ev.preventDefault();const el=$('#t');const text=el.value.trim();if(!text)return;
-  el.value='';$('#send').disabled=true;
+  if(Array.from(text).length>400){note('最多400字：请拆分，或把长内容放进工作区文件后再提交。');el.focus();return;}
+  $('#send').disabled=true;
   try{
     const r=await j('/api/say',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({text})});
+    if(r.error){note(r.error);return;}
     if(r.preview)showPreview(r.preview);
     if(r.fault)note(r.notice||'没有发出去');
+    el.value='';$('#cnt').textContent='0/400';
     await refresh();                 // the stored event draws the bubble, once
-  }catch(e){note('出错：'+e.message)}finally{$('#send').disabled=false;el.focus()}
+  }catch(e){note('未发送：'+e.message);el.focus()}
+  finally{$('#send').disabled=false}
+});
+$('#t').addEventListener('input',()=>{
+  $('#cnt').textContent=Array.from($('#t').value.trim()).length+'/400';
 });
 $('#t').addEventListener('input',async()=>{
   if($('#pvbox').style.display==='none')return;
@@ -1051,8 +1138,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/say":
                 text = str(body.get("text") or "")
-                if not text.strip():
-                    self._json({"error": "empty"}, 400)
+                err = input_error(text)
+                if err:
+                    self._json(err, 400)
                     return
                 self._json(hub.say(text))
             elif path == "/api/pause":
@@ -1071,7 +1159,12 @@ class Handler(BaseHTTPRequestHandler):
                     payload["title"] = title[:60]      # 用户明确指定：不经过 Laya 的自我提案
                 self._json(hub.call(lambda rt: hub._advance_project(payload), timeout=300))
             elif path == "/api/preview":
-                self._json(hub.preview(str(body.get("text") or "")))
+                text = str(body.get("text") or "")
+                err = input_error(text)
+                if err:
+                    self._json(err, 400)
+                    return
+                self._json(hub.preview(text))
             else:
                 self._json({"error": "not found"}, 404)
         except core.BudgetExhausted as e:

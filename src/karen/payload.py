@@ -32,6 +32,16 @@ DEFAULT_POLICY = {
 
 ROOM_FIELDS = ("moisture", "read", "pages", "solved", "arranged")
 
+MAX_INPUT_CHARS = 400  # 内核与网页输入的共同上限；超限明确拒绝，不静默截断
+
+
+class InputTooLong(ValueError):
+    """用户输入超过内核支持范围；调用方必须明确拒绝，不能发截断前半。"""
+
+    def __init__(self, length: int, limit: int = MAX_INPUT_CHARS):
+        self.length, self.limit = length, limit
+        super().__init__(f"输入 {length} 字，超过上限 {limit} 字；请拆分或改用工作区文件")
+
 
 class PayloadTooLarge(Exception):
     """必需内容放不进预算。宁可这轮不发送，也不发一份缺了决定的请求。"""
@@ -47,15 +57,15 @@ def _private(payload: dict) -> bool:
         return False
     if payload.get("private") is True or payload.get("shared") is False:
         return True
-    if str(payload.get("visibility") or "").lower() == "private":
+    if str(payload.get("visibility") or "").lower() in ("private", "personal"):
         return True
-    if payload.get("space") in ("private", "个人"):
+    if str(payload.get("space") or "").lower() in ("private", "personal", "个人"):
         return True
     return False
 
 
-def _refs_private(store, meta) -> bool:
-    """meta 引用的来源事件若是私人，公开外壳也不能把它带回对话。"""
+def _refs_private_conn(con, meta) -> bool:
+    """meta 引用的来源事件若是私人，公开外壳也不能把它带回公开投影。"""
     if not isinstance(meta, dict):
         return False
     ids = []
@@ -68,7 +78,7 @@ def _refs_private(store, meta) -> bool:
         if isinstance(v, list):
             ids.extend(x for x in v if isinstance(x, int))
     for eid in ids[:20]:
-        row = store.conn.execute("SELECT payload FROM events WHERE id=?", (eid,)).fetchone()
+        row = con.execute("SELECT payload FROM events WHERE id=?", (eid,)).fetchone()
         if not row:
             continue
         try:
@@ -78,6 +88,22 @@ def _refs_private(store, meta) -> bool:
         if isinstance(p, dict) and _private(p):
             return True
     return False
+
+
+def _refs_private(store, meta) -> bool:
+    return _refs_private_conn(store.conn, meta)
+
+
+def event_private(con, payload: dict) -> bool:
+    """公开投影统一判定：事件本身或它引用的来源是私人，就不公开。"""
+    if not isinstance(payload, dict):
+        return False
+    if _private(payload):
+        return True
+    meta = payload.get("meta")
+    if isinstance(meta, dict) and _private(meta):
+        return True
+    return _refs_private_conn(con, meta)
 
 
 def recent_turns(store, limit: int = 8) -> list[dict]:
@@ -93,7 +119,7 @@ def recent_turns(store, limit: int = 8) -> list[dict]:
         except Exception:                                # noqa: BLE001
             continue
         text = (p.get("text") or "").strip()
-        if not text or _private(p) or _refs_private(store, p.get("meta")):
+        if not text or event_private(store.conn, p):
             continue
         out.append({"role": "user" if r["kind"] == "user_message" else "karen",
                     "text": text[:300], "event_id": r["id"],

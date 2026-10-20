@@ -359,6 +359,49 @@ def t_grounded_quote():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_quote_full_text():
+    d, rt = fresh()
+    try:
+        chat = LocalChat(rt, None, None, None)
+        long_user = "甲" * 160 + "尾部不可遗漏"
+        uid_long = rt.store.append("user_message", "user", "human_testimony",
+                                   {"text": long_user})
+        uid_q = rt.store.append("user_message", "user", "human_testimony",
+                                {"text": "我刚才说的原话是什么？"})
+        r = chat._grounded_quote("我刚才说的原话是什么？", uid_q)
+        check("用户原话不截成120字且保留尾部",
+              r and r["grounded"] and r["quote_event"] == uid_long
+              and long_user in r["reply"] and "尾部不可遗漏" in r["reply"],
+              f"len={len(r['reply']) if r else 0}")
+
+        long_assistant = "乙" * 300 + "助手尾部"
+        uid_a = rt.store.append("assistant_message", "karen", "self_report",
+                                {"text": long_assistant}, episode="talk")
+        uid_q2 = rt.store.append("user_message", "user", "human_testimony",
+                                 {"text": "你刚才说了什么？"})
+        r2 = chat._grounded_quote("你刚才说了什么？", uid_q2)
+        check("助手原话不截成240字且保留尾部",
+              r2 and r2["grounded"] and r2["quote_event"] == uid_a
+              and long_assistant in r2["reply"] and "助手尾部" in r2["reply"],
+              f"len={len(r2['reply']) if r2 else 0}")
+
+        d2, rt2 = fresh()
+        try:
+            c2 = LocalChat(rt2, None, None, None)
+            rt2.store.append("user_message", "user", "human_testimony",
+                             {"text": "PRIVATE_QUOTE_TAIL", "private": True})
+            q = rt2.store.append("user_message", "user", "human_testimony",
+                                 {"text": "我刚才说了什么？"})
+            r3 = c2._grounded_quote("我刚才说了什么？", q)
+            check("私人来源不进入原话引用",
+                  r3 and not r3["grounded"] and "PRIVATE_QUOTE_TAIL" not in r3["reply"],
+                  r3["reply"][:40])
+        finally:
+            rt2.close(); shutil.rmtree(d2, ignore_errors=True)
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 def t_private_history_filtered():
     d, rt = fresh()
     try:
@@ -780,7 +823,8 @@ def t_authority_objects():
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
-    t_pending_confirmation(); t_recall_event_id(); t_grounded_quote(); t_private_history_filtered()
+    t_pending_confirmation(); t_recall_event_id(); t_grounded_quote(); t_quote_full_text()
+    t_private_history_filtered()
     t_audit_regressions(); t_permission_reexpression(); t_authority_objects()
     t_frame_invariants(); t_frame_invariants_say()
     print(f"\n{PASS}/{PASS + FAIL} passed")

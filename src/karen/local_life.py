@@ -564,7 +564,7 @@ class LocalChat:
                 continue
             text = (p.get("text") or "").strip()
             if text:
-                return int(row["id"]), text[:120]
+                return int(row["id"]), text
         return None
 
     def _previous_user_text(self, uid: int) -> str:
@@ -587,7 +587,7 @@ class LocalChat:
                 continue
             text = (p.get("text") or "").strip()
             if text:
-                return int(row["id"]), text[:240]
+                return int(row["id"]), text
         return None
 
     def _quote_source(self, text: str, uid: int) -> tuple[str, tuple[int, str] | None]:
@@ -1066,7 +1066,9 @@ class LocalChat:
 
     # ------------------------------------------------------------ say
     def say(self, text: str, execute: bool = True, on_accept=None) -> dict:
-        text = text.strip()[:400]
+        text = (text or "").strip()
+        if len(text) > payload.MAX_INPUT_CHARS:
+            raise payload.InputTooLong(len(text))
         uid = self.rt.store.append("user_message", "user", "human_testimony",
                                    {"text": text}, episode="talk")
         prev_meta = self._last_assistant_meta(before=uid)
