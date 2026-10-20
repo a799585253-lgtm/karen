@@ -308,6 +308,11 @@ def t_private_history_filtered():
         blob = json.dumps(facts, ensure_ascii=False)
         check("私人事件不进 _dialog_facts", "SYNTHETIC_PRIVATE" not in blob
               and "PUBLIC_EARLIER_OK" in blob, blob[:100])
+        from karen import payload as _p
+        rturns = _p.recent_turns(rt.store, 40)
+        check("recent_turns 过滤私密引用", "SYNTHETIC_PRIVATE" not in json.dumps(rturns, ensure_ascii=False)
+              and not any(t["text"] == "貌似公开" for t in rturns),
+              json.dumps(rturns, ensure_ascii=False)[:80])
         meta = chat._last_assistant_meta(before=cur)
         check("最近私人meta不回退泄漏，找更早公开meta",
               meta.get("topic") == "PUBLIC_TOPIC", str(meta)[:80])

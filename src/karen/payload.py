@@ -54,8 +54,34 @@ def _private(payload: dict) -> bool:
     return False
 
 
+def _refs_private(store, meta) -> bool:
+    """meta 引用的来源事件若是私人，公开外壳也不能把它带回对话。"""
+    if not isinstance(meta, dict):
+        return False
+    ids = []
+    for k in ("source_event", "source_event_id", "quoted_event", "quoted_event_id"):
+        v = meta.get(k)
+        if isinstance(v, int):
+            ids.append(v)
+    for k in ("referenced_event_ids", "references", "refs"):
+        v = meta.get(k)
+        if isinstance(v, list):
+            ids.extend(x for x in v if isinstance(x, int))
+    for eid in ids[:20]:
+        row = store.conn.execute("SELECT payload FROM events WHERE id=?", (eid,)).fetchone()
+        if not row:
+            continue
+        try:
+            p = json.loads(row["payload"])
+        except Exception:                            # noqa: BLE001
+            continue
+        if isinstance(p, dict) and _private(p):
+            return True
+    return False
+
+
 def recent_turns(store, limit: int = 8) -> list[dict]:
-    """最近的对话，只要文本；私人条目不返回。"""
+    """最近的对话，只要文本；私人条目和私密引用都不返回。"""
     rows = list(store.conn.execute(
         "SELECT id, kind, payload FROM events"
         " WHERE kind IN ('user_message','assistant_message')"
@@ -67,7 +93,7 @@ def recent_turns(store, limit: int = 8) -> list[dict]:
         except Exception:                                # noqa: BLE001
             continue
         text = (p.get("text") or "").strip()
-        if not text or _private(p):
+        if not text or _private(p) or _refs_private(store, p.get("meta")):
             continue
         out.append({"role": "user" if r["kind"] == "user_message" else "karen",
                     "text": text[:300], "event_id": r["id"],
