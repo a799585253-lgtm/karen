@@ -190,8 +190,9 @@ class LocalChat:
             ints = "；".join(
                 f"{i.get('object_id') or i.get('object') or i.get('note') or i.get('text') or '兴趣'}（{i.get('state', '')}）"
                 for i in arr["interests"][:3])
-            parts.append("真实兴趣/未解问题（可据此说想做或不想做）：\n"
-                         + (ints or "目前没有维持中的兴趣；可以说暂时没打算。"))
+            parts.append("真实兴趣/未解问题（只依据这些说想做/不想做；没有就说暂时没打算）：\n"
+                         + (ints or "目前没有维持中的兴趣")
+                         + "\n不要编造烹饪、绘画、运动等现实/身体技能或爱好。")
         if "relationship" in tags:
             parts.append("关系事实：这是本机上的长期对话对象；没有可核对的线下共同经历，不要编造一起做过的事。"
                          "你可以愿意听、想了解、没想好、暂时不想聊，也可以有边界；"
@@ -407,6 +408,18 @@ class LocalChat:
               and re.search(r"(帮我|给我|请|写一|做一个|能不能|可以帮我|替我)", text)):
             u["intent"] = "work"          # 明确请求但超出能力：要如实说未支持
         decision, extra, work = "回应", "", None
+        # 谈话判断：从真实状态形成这一轮立场（聊天/询问路径；工作仍走 will）
+        from . import talk_judge
+        snap = resident.snapshot(self.rt.store, self.projects)
+        running = self.projects.list(status="running") if self.projects else []
+        bounds = [dict(r) for r in self.rt.store.conn.execute(
+            "SELECT claim, object_id FROM boundaries WHERE status='active'"
+            " ORDER BY id DESC LIMIT 3")]
+        j = talk_judge.judge(self.rt.store, self.projects, u,
+                             affect=snap["affect"], interests=snap["interests"],
+                             boundaries=bounds, running=running)
+        if u["intent"] in ("chat", "question"):
+            decision = f"{j['stance']}：{j['basis']}"
 
         # 夸奖/批评：只记一次（按用户消息事件 id），并如实说明记了什么。
         fb = None
@@ -468,7 +481,7 @@ class LocalChat:
             "如果用户追问“为什么”，接着解释你刚才那个看法；没有更深理由就说还没想清楚，不要反问澄清。"
             "假设问题按假设回答；被问“会不会不高兴”可以说会、看情况或提醒对方，不必说绝对不介意。"
             "没有记录的经历（身体、过去拥有的物品）不要说自己有过；假设和已发生要分开；"
-            "可以不同意、说没想好或换话题；只有这轮确实新增了边界/承诺/计划，才简短说明记了什么。",
+            "可以不同意或说没想好；不必每轮反问要不要换话题。只有这轮确实新增了边界/承诺/计划，才简短说明记了什么。",
             max_tokens=180, temperature=0.7)
         reply = (r["text"] or "").strip() or "……"
         if u["intent"] == "work":

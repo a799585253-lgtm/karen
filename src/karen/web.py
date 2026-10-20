@@ -756,8 +756,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 <aside>
   <div class="box"><h2>她在经营什么</h2>
     <div id="intr" style="font-size:13px;color:var(--muted);margin-bottom:6px">—</div>
-    <div id="dig" style="font-size:11.5px;color:#8a8579;white-space:pre-wrap;
-      margin-bottom:6px">—</div>
+    <details style="margin-bottom:6px"><summary style="font-size:11.5px;color:#8a8579">内部状态（技术）</summary>
+    <div id="dig" style="font-size:11.5px;color:#8a8579;white-space:pre-wrap;margin:4px 0 6px">—</div></details>
     <ul id="proj" style="list-style:none;margin:0 0 6px;padding:0;font-size:13px"></ul>
     <h2 style="font-size:12px;color:var(--muted);margin:10px 0 2px">最近动作</h2>
     <ul id="acts"><li>—</li></ul></div>
@@ -825,20 +825,23 @@ async function refresh(){
     $('#act').textContent=s.activity_on?('开 · 每 '+Math.round(s.interval)+' 秒一次'):'关';
     $('#paused').textContent=s.paused?'是':'否';
     const b=s.budget;
-    $('#budget').textContent='可用 '+b.left_attempts+' 次 / '+b.avail_fen+' 分'+
-      (b.held_fen?('（占用 '+b.held_fen+'）'):'');
+    $('#budget').textContent = (b.cap > 0)
+      ? ('本地活动可用 · 云端已授权（已用 '+b.attempts+'/'+b.cap+' 次）')
+      : '本地活动可用 · 云端未授权（0 次额度）';
     $('#c1').textContent=s.counts.interests??'—';
     $('#c2').textContent=s.counts.questions??'—';
     $('#c3').textContent=s.counts.boundaries??'—';
+    const stName={trial:'试行中',maintained:'保持中',suspended:'暂停',done:'完成',
+      running:'进行中',blocked:'受阻',queued:'待开始'};
+    const originName={seed:'演示初始偏好',user:'你提出',self:'自己发起',user_request:'你提出'};
     const ul=$('#acts');ul.innerHTML='';
     (s.activity.length?s.activity:[{text:'还没有活动记录'}]).forEach(a=>{
       const li=document.createElement('li');li.textContent=a.text;ul.appendChild(li)});
     const it=$('#intr');
     if(it){it.textContent=(s.interests&&s.interests.length)
-      ? s.interests.map(i=>i.object_id+'（'+i.state+'）'+
-          ((i.note||'').startsWith('[seed]')?' · seed':
-           (i.note||'').startsWith('[user]')?' · user':
-           (i.note||'').startsWith('[self]')?' · self':'')).join(' · ')
+      ? s.interests.map(i=>{const src=(i.note||'').startsWith('[seed]')?' · 演示初始偏好'
+          :((i.note||'').startsWith('[user]')?' · 你提出':'');
+          return (i.object_id||'')+'（'+(stName[i.state]||i.state)+'）'+src;}).join(' · ')
       : '还没有维持中的兴趣';}
     const dg=$('#dig');
     if(dg){dg.textContent=s.state_digest||'（还没有内部状态记录）';}
@@ -850,8 +853,8 @@ async function refresh(){
       const rows=(s.projects||[]).slice().reverse();
       (rows.length?rows:[{title:'还没有项目',status:'—',stage:''}]).forEach(p=>{
         const li=document.createElement('li');
-        li.textContent=p.title+' · '+p.status+(p.stage?(' / '+p.stage):'')+
-          (p.origin?(' · '+p.origin):'');
+        li.textContent=p.title+' · '+(stName[p.status]||p.status)+
+          (p.origin?(' · '+(originName[p.origin]||'')):'');
         li.style.padding='3px 0';li.style.borderBottom='1px solid #f1efe9';
         if(p.artifact){
           const d=document.createElement('details');d.style.margin='2px 0 6px';

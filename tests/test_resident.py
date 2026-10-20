@@ -442,12 +442,40 @@ def t_discourse_side_effects():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_talk_judge():
+    d, rt = fresh()
+    try:
+        from karen import talk_judge
+        aff = {"valence": 0.0, "arousal": 0.1, "control": 0.6,
+               "uncertainty": 0.3, "relation": 0.5}
+        j1 = talk_judge.judge(rt.store, None,
+                              {"discourse": "hypothetical", "focus": "骂", "need": "none"},
+                              affect=aff, interests=[], boundaries=[], running=[])
+        check("R47 假设→假设立场", j1["stance"] == "answer_hypothetical", j1["stance"])
+        j2 = talk_judge.judge(rt.store, None,
+                              {"discourse": "chat", "focus": "陪聊", "need": "chat"},
+                              affect=aff, interests=[], boundaries=[],
+                              running=[{"title": "检索页"}])
+        check("R48 只想聊→陪着聊且提到在手项目",
+              j2["stance"] == "stay_and_chat" and "检索页" in j2["basis"], j2["basis"][:50])
+        j3 = talk_judge.judge(rt.store, None,
+                              {"discourse": "chat", "focus": "名字", "need": "none"},
+                              affect={**aff, "uncertainty": 0.8}, interests=[],
+                              boundaries=[{"claim": "不要用敬语", "object_id": "language"}],
+                              running=[])
+        check("R49 状态与边界进入依据",
+              j3["stance"] == "reflect_on_identity" and "不确定" in j3["basis"]
+              and "敬语" in j3["basis"], j3["basis"][:60])
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_state(); t_feedback(); t_planner(); t_index_excludes_artifacts()
     t_feedback_preserves_state(); t_mixed_intent(); t_negation_and_dates()
     t_scope_and_dedupe(); t_choose_kernel()
     t_search_page(); t_fingerprint_content(); t_revise_same_project()
     t_simple_chat_executes(); t_artifact_isolation(); t_receipt_not_overturned()
-    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire(); t_discourse_side_effects()
+    t_affect_changes_choice(); t_context_minimal(); t_hypo_and_desire(); t_discourse_side_effects(); t_talk_judge()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)
