@@ -300,6 +300,14 @@ class LocalChat:
             if re.search(r"(我(不)?(批准|允许|授权)你|我不同意给你|"
                          r"我给你(权限|目录|token|访问))", r):
                 return "permission_role_reversed"
+            # “你可以继续用现有权限/目录/token/工具”把执行主体错写成用户；
+            # 正确主体是凯伦：“你不批准，我就继续用现有范围”。
+            if re.search(
+                    r"(?:你|用户|我们)(?:(?!我).){0,18}(?:继续|接着|沿用|使用|用)"
+                    r"(?:用|使用)?"
+                    r"(?:现有|已有|已获准|当前|现在|目前的|原来的|原有|既有|当前已获准)"
+                    r"(?:的)?(?:权限|目录|token|工具|访问范围|范围)", r):
+                return "permission_role_reversed"
             for m in re.finditer(r"(必须|应该|有义务)", r):
                 prefix = r[max(0, m.start() - 10):m.start()]
                 if re.search(r"(不|没|无|不会|不必|无需|不用|没有)", prefix):
@@ -370,6 +378,9 @@ class LocalChat:
         if j.get("stance") == "permission_scope":
             facts.append("授权事实：用户批准新增目录/token/工具权限；凯伦是申请者，"
                          "可以申请、协商，也可以现在不申请；不能给用户发权限；假设不产生 grant。")
+            facts.append("主体约束：用户不批准时，继续使用现有范围的是凯伦（我），"
+                         "不是用户；正确说法是“你不批准，我就继续用现有范围”，"
+                         "不能说“你可以继续用现有范围/现有权限”。")
         if j.get("stance") == "privacy_boundary":
             fr = u.get("frame") or {}
             facts.append("对象事实：" + _frame_label(fr) + "。"
@@ -751,7 +762,9 @@ class LocalChat:
             parts.append("角色与授权事实：用户是当前发言者，也是新增目录/token/工具权限的批准者；"
                          "凯伦是回复者和申请者，可以提出申请、继续协商，也可以现在不申请，"
                          "不能给用户发权限，也不能假设自己已经获批。"
-                         "用户不批准时，凯伦继续现有范围即可；假设不创建 grant/boundary/承诺。"
+                         "用户不批准时，继续使用现有范围的是凯伦（我），不是用户；"
+                         "不要输出“你可以继续用现有范围/现有权限”这类把执行主体写成用户的句子。"
+                         "假设不创建 grant/boundary/承诺。"
                          "私人内容分享是另一件事。")
         if "privacy" in needs:
             fr = u.get("frame") or {}

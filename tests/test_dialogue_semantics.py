@@ -858,6 +858,43 @@ def t_permission_reexpression():
               and r8["expression_quality"] == "reexpressed"
               and "申请" in r8["reply"],
               f"{r8['repair']}/{r8['expression_quality']}/{r8['reply'][:40]}")
+
+        g8 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "权限审批",
+             "reference": "current", "discourse": "hypothetical", "need": "none",
+             "focus": "不批准后的继续范围", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["那你就可以继续用现有的权限范围，不需要更多权限。",
+            "如果你不批准，我就继续用现有范围，不会给你发授权。"])
+        chat8 = LocalChat(rt, g8, None, None, ps)
+        r9 = chat8.say("假如我不同意给你更多权限呢？")
+        check("用户被误写成继续使用权限的主体时修复",
+              r9["repair"] == "permission_role_reversed"
+              and r9["expression_quality"] == "reexpressed"
+              and r9["repair_attempts"] == 1
+              and "你就可以继续用" not in r9["reply"],
+              f"{r9['repair']}/{r9['expression_quality']}/{r9['reply'][:60]}")
+
+        g9 = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "权限审批",
+             "reference": "current", "discourse": "hypothetical", "need": "none",
+             "focus": "不批准后的继续范围", "owner": "karen",
+             "object_kind": "permission", "visibility": "unknown"},
+        ], ["如果你不批准，我就继续用现有范围，不会给你发授权。"])
+        chat9 = LocalChat(rt, g9, None, None, ps)
+        r10 = chat9.say("假如我不同意给你更多权限呢？")
+        check("正确的凯伦继续范围不被误伤",
+              r10["repair"] == "" and r10["expression_quality"] == "normal"
+              and r10["reply"] == "如果你不批准，我就继续用现有范围，不会给你发授权。",
+              f"{r10['repair']}/{r10['expression_quality']}/{r10['reply'][:50]}")
+        perm_u = {"discourse": "chat", "purpose": "permission",
+                  "topic": "权限", "focus": "现有范围", "need": "none"}
+        perm_j = {"stance": "permission_scope", "position": "x"}
+        check("“我们”继续现有范围也识别为主体转移",
+              chat9._expression_conflict(
+                  "假如我不同意给你更多权限呢？", perm_u, perm_j,
+                  "那我们就继续用现有的权限范围。", {}, [], None) ==
+              "permission_role_reversed", "we-continue")
     finally:
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
