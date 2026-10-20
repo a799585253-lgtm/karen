@@ -1,8 +1,12 @@
-# 活动自知真实本地证据（代码 916c1f8）
+# 归档：写一条记录的 122 字节演示（不是资料索引）
+
+这是早期 `workspace.write` 活动演示，只证明写入发生，不能证明资料整理/索引语义；
+保留为历史证据，不用它冒充真实索引结果。真实的 `text.index`/`text.search_page`
+索引证据见 `activity-index-d8993fc.md`。
 
 隔离 Runtime 使用真实本地 Qwen2.5-7B（8740）和受限 workspace，不用云端。
 
-## 真实小项目
+## 当时写入的单一记录
 
 - 项目 `prj-74435e7a`「整理工作资料」：`workspace.write` 实际执行；
   `status=done`、`stage=verified`；工件 `notes/work-summary.md` 122 字节；

@@ -1,0 +1,102 @@
+{
+  "project": {
+    "id": "prj-890e24c0",
+    "title": "整理公开资料索引",
+    "status": "done",
+    "stage": "verified",
+    "artifact": "notes/generated/search.html",
+    "result": {
+      "receipts": [
+        {
+          "step": "index",
+          "ok": true,
+          "out": {
+            "path": "notes/generated/index.md",
+            "files": 2,
+            "bytes": 216,
+            "skipped": 0,
+            "truncated": false
+          },
+          "at": 1792525275.7938125
+        },
+        {
+          "step": "search",
+          "ok": true,
+          "out": {
+            "path": "notes/generated/search.html",
+            "docs": 2,
+            "bytes": 1837,
+            "truncated": false,
+            "skipped": 0
+          },
+          "at": 1792525275.800235
+        }
+      ],
+      "artifact_bytes": 1836,
+      "steps": 2
+    }
+  },
+  "checks": {
+    "status_done": true,
+    "artifact_exists": true,
+    "index_has_alpha": true,
+    "index_has_beta": true,
+    "search_has_alpha_text": true,
+    "search_has_beta_text": true,
+    "receipt_has_index": true,
+    "receipt_has_search": true
+  },
+  "rows": [
+    {
+      "q": "你刚才在干什么？",
+      "reply": "我按真实公开记录说：正在做「继续检查公开检索页」，下一步是补上空查询说明；完成了「整理公开资料索引」，工件是 notes/generated/search.html。",
+      "purpose": "activity_query",
+      "stance": "report_activity",
+      "quality": "grounded_activity",
+      "activity_sources": [
+        "prj-10f2eb5d",
+        "prj-890e24c0"
+      ],
+      "quote_event": null,
+      "quote_role": null,
+      "work": null
+    },
+    {
+      "q": "公开资料索引是你整理的吗？",
+      "reply": "是的，我完成了「整理公开资料索引」，工件是 notes/generated/search.html。",
+      "purpose": "activity_query",
+      "stance": "report_activity",
+      "quality": "grounded_activity",
+      "activity_sources": [
+        "prj-890e24c0"
+      ],
+      "quote_event": null,
+      "quote_role": null,
+      "work": null
+    },
+    {
+      "q": "下一步想做什么？",
+      "reply": "我想先补上空查询说明，然后再继续检查公开检索页。其他的事还没想好。",
+      "purpose": "autonomy_plan",
+      "stance": "continue_project",
+      "quality": "normal",
+      "activity_sources": null,
+      "quote_event": null,
+      "quote_role": null,
+      "work": null
+    },
+    {
+      "q": "你刚才说了什么？",
+      "reply": "我刚才说的是：“我想先补上空查询说明，然后再继续检查公开检索页。其他的事还没想好。”",
+      "purpose": "recall",
+      "stance": "grounded_quote",
+      "quality": "grounded_quote",
+      "activity_sources": null,
+      "quote_event": 30,
+      "quote_role": "assistant",
+      "work": null
+    }
+  ],
+  "count_before": 2,
+  "count_after": 2
+}
