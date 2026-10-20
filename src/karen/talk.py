@@ -25,7 +25,7 @@ DISCOURSES = ("chat", "question", "hypothetical", "quotation",
 PURPOSES = ("identity_pref", "autonomy_plan", "companionship", "recall",
             "ownership", "evaluation", "rule_change", "explanation",
             "smalltalk", "execute", "boundary", "state_query", "relationship",
-            "other")
+            "permission", "privacy", "other")
 REFERENCES = ("current", "previous_topic", "previous_statement",
               "third_party", "none")
 

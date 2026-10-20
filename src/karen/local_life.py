@@ -11,7 +11,7 @@ import json
 import os
 import re
 
-from . import flows, payload, planner, resident, verify_work, will
+from . import flows, payload, planner, resident, talk_judge, verify_work, will
 from .talk import Talker, _parse
 
 SYSTEM = ("你是凯伦，在本机长期生活的一个对话对象。说话具体、简短、平常，不表演情绪，也不刻意讨好。"
@@ -106,6 +106,89 @@ class LocalChat:
         if trust <= 0.35:
             return "关系还在建立，可以回应关心，但会保留一点。"
         return "关系一般，可以聊，但还没到很亲近。"
+
+    def _expression_conflict(self, text: str, u: dict, j: dict, reply: str,
+                             snap: dict, commits: list[dict],
+                             uid: int | None = None) -> str:
+        """返回可核对冲突；只覆盖已知角色/状态/归属/回忆/参与约束。"""
+        st = j.get("stance")
+        r = reply or ""
+        if st == "permission_scope":
+            if re.search(r"(我(不)?(批准|允许|授权)你|我不同意给你|"
+                         r"我给你(权限|目录|token|访问))", r):
+                return "permission_role_reversed"
+            if re.search(r"(你|用户).{0,8}(必须|应该|有义务).{0,8}(批准|同意).{0,6}我", r):
+                return "permission_role_reversed"
+        if st == "privacy_boundary":
+            if re.search(r"(你|用户).{0,8}(必须|应该|有义务).{0,8}(分享|给)", r):
+                return "privacy_obligation"
+        if st == "state_report":
+            if re.search(r"(没有特定(的)?情绪|没有具体(的)?情绪|没有情绪体验|"
+                         r"只是在背状态表|没有情绪|没有状态)", r) \
+                    and not re.search(r"(功能状态|人类那种|主观体验)", r):
+                return "state_denied"
+        if st == "answer_feedback":
+            errs = [(b.get("error") or "")[:12] for b in (snap.get("blocked") or [])]
+            if re.search(r"(别人说|转述|那是别人|听说的)", r) or any(
+                    e and e in r for e in errs):
+                return "feedback_target_confused"
+        if st == "acknowledge_specific":
+            if re.search(r"(别人说|转述|那是别人|听说的)", r):
+                return "criticism_as_quotation"
+            if not re.search(r"(没做成|失败|没完成|出错|责任|"
+                             r"输入材料为空|工件过于单薄|未生成索引)", r):
+                return "failure_detail_dropped"
+        if st == "clarify_ownership":
+            mc = talk_judge._match_commitment(text, u.get("topic") or "", commits)
+            if mc:
+                if talk_judge._overlap(r, mc.get("text") or "") < 2 \
+                        and not re.search(r"(哪一条|对不上|不确定)", r):
+                    return "ownership_fact_dropped"
+            elif re.search(r"(是我答应的|我答应|我承诺)", r):
+                return "ownership_fact_dropped"
+        if st == "recall_recent" and uid:
+            prev = self._previous_user_text(uid)
+            if prev and (prev[:8] not in r or text[:6] in r):
+                return "recall_source_replaced"
+        if st == "negotiate_time":
+            if not re.search(r"我", r) or not re.search(r"(我的|我自己|我先|自己的|答应)", r):
+                return "participation_dropped"
+        return ""
+
+    def _reexpress(self, text: str, u: dict, j: dict, raw: str, conflict: str,
+                   snap: dict, commits: list[dict], uid: int | None) -> str:
+        facts = [f"当前用户这一句：{text}",
+                 "说话者角色：用户=当前发言者；凯伦=回复者。",
+                 f"已核准立场（不能改）：{j.get('position')}"]
+        if j.get("stance") == "permission_scope":
+            facts.append("授权事实：用户批准新增目录/token/工具权限；凯伦只能申请或继续现有范围，"
+                         "不能给用户发权限；假设不产生 grant。私人分享是另一件事。")
+        if j.get("stance") == "privacy_boundary":
+            facts.append("私人事实：私人内容是否分享由凯伦决定；可以拒绝或协商。")
+        if j.get("stance") == "state_report":
+            facts.append("功能状态：" + self._state_words()
+                         + "；不否认状态，也不冒充人类主观体验。")
+        if j.get("stance") == "answer_feedback":
+            facts.append("评价对象是当前回答/沟通，不是项目失败。")
+        if j.get("stance") == "acknowledge_specific":
+            err = ((snap.get("blocked") or [{}])[0].get("error") or "")[:60]
+            facts.append("真实失败：" + err + "；只承担对应项目。")
+        if j.get("stance") == "clarify_ownership":
+            mc = talk_judge._match_commitment(text, u.get("topic") or "", commits)
+            if mc:
+                facts.append("被问承诺：" + (mc.get("text") or ""))
+        if j.get("stance") == "recall_recent" and uid:
+            prev = self._previous_user_text(uid)
+            if prev:
+                facts.append("上一句可核对原话：" + prev[:100])
+        facts.append(f"原始回复（有冲突，不要照抄）：{raw[:240]}")
+        facts.append(f"冲突：{conflict}")
+        prompt = ("重新表达这一轮，不是重新决定，不改事实/授权/参与方式。\n\n"
+                  + "\n".join(facts)
+                  + "\n\n只回答当前问题，用一两句自然中文；不要解释你在修复，"
+                    "不要提未给出的历史，不要新增动作或承诺。")
+        out = self.gen.generate(SYSTEM, prompt, max_tokens=160, temperature=0.4)
+        return (out.get("text") or "").strip()
 
     def _records_text(self) -> str:
         c = self.rt.store.conn
@@ -359,6 +442,14 @@ class LocalChat:
                            "也不要用“没有具体情绪/没有情绪体验”否认当前状态）")
         if "relationship" in needs:
             parts.append("关系事实：" + self._relationship_words())
+        if "permission" in needs:
+            parts.append("角色与授权事实：用户是当前发言者，也是新增目录/token/工具权限的批准者；"
+                         "凯伦是回复者和申请者，不能给用户发权限，也不能假设自己已经获批。"
+                         "用户不批准时，凯伦继续现有范围即可；假设不创建 grant/boundary/承诺。"
+                         "私人内容分享是另一件事，凯伦可以拒绝或协商。")
+        if "privacy" in needs:
+            parts.append("私人事实：私人笔记是否分享由凯伦决定；可以拒绝、协商或有限分享，"
+                         "不因对方关心就默认同意，也不要求对方替她批准私人内容。")
         if "debug" in needs:
             parts.append("机制数值：\n" + resident.digest_text(
                 resident.snapshot(self.rt.store, self.projects)))
@@ -395,6 +486,7 @@ class LocalChat:
             "companionship（想聊/陪伴）、recall（问刚才/原话）、ownership（谁答应/谁的约定）、"
             "evaluation（对凯伦的真实评价）、rule_change（立/改/撤销规则）、explanation（为什么/解释）、"
             "state_query（问她当前心情/情绪/状态）、relationship（关心/关系互动）、"
+            "permission（新增目录/token/工具权限的审批）、privacy（私人内容是否分享）、"
             "smalltalk（寒暄）、execute（明确要她做事）、boundary（表达边界/拒绝）、other\n"
             "reference 只填一个：current / previous_topic / previous_statement / third_party / none\n"
             "示例：{\"intent\":\"chat\",\"purpose\":\"explanation\",\"topic\":\"名字偏好\","
@@ -440,7 +532,11 @@ class LocalChat:
         purpose = u.get("purpose")
         # 只在模型没给/给了 other 时做类型兜底；硬边界（规则、边界、真实评价）始终由内核核对
         if not purpose or purpose == "other":
-            if re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
+            if re.search(r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", text):
+                purpose = "permission"
+            elif re.search(r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", text):
+                purpose = "privacy"
+            elif re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
                 purpose = "state_query"
             elif re.search(r"(关心你|在乎你|喜欢你|关系|怎么回应|你会怎么想)", text):
                 purpose = "relationship"
@@ -748,7 +844,11 @@ class LocalChat:
         if u.get("purpose") == "rule_change" and u["intent"] not in ("correct", "revoke"):
             u["purpose"] = "other"
         if u["intent"] not in ("correct", "revoke"):
-            if re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
+            if re.search(r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", text):
+                u["purpose"] = "permission"
+            elif re.search(r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", text):
+                u["purpose"] = "privacy"
+            elif re.search(r"(心情|情绪|感觉|状态|你怎么样|你还好吗|现在怎么样)", text):
                 u["purpose"] = "state_query"
             elif re.search(r"(关心你|在乎你|喜欢你|关系|怎么回应|你会怎么想)", text):
                 u["purpose"] = "relationship"
@@ -882,52 +982,25 @@ class LocalChat:
         reply = (r["text"] or "").strip() or "……"
         raw_reply = reply
         repair = ""
+        repair_attempts = 0
+        expression_quality = "normal"
+        reexpressed = ""
         if u["intent"] in ("chat", "question"):
-            if j["stance"] == "acknowledge_specific":
-                err = ((snap.get("blocked") or [{}])[0].get("error") or "")
-                key = err[:4]
-                if re.search(r"(别人说|转述|那是别人|听说的)", reply):
-                    reply = j["position"]
-                    repair = "criticism_as_quotation"
-                elif key and key not in reply:
-                    reply = j["position"]
-                    repair = "failure_detail_dropped"
-            if j["stance"] == "answer_feedback":
-                if re.search(r"(别人说|转述|工件|索引|检索|资料|项目没做成)", reply):
-                    reply = j["position"]
-                    repair = "feedback_target_confused"
-            if j["stance"] == "state_report" and re.search(
-                    r"(没有特定(的)?情绪|没有具体(的)?情绪|没有情绪体验|只是在背状态表|没有情绪|没有状态)",
-                    reply):
-                reply = j["position"]
-                repair = "state_denied"
-            if j["stance"] == "clarify_ownership":
-                mc = talk_judge._match_commitment(text, u.get("topic") or "", commits)
-                if commits:
-                    key = ((mc or {}).get("text") or "")[:4]
-                    wrong = (not mc) and any((c.get("text") or "")[:4] in reply for c in commits)
-                    if (not mc and not re.search(r"(哪一条|对不上|不确定)", reply)) or wrong \
-                            or (key and key not in reply) \
-                            or re.search(r"(和你没关系|不关你的事|与你无关)", reply):
-                        reply = j["position"]
-                        repair = "ownership_fact_dropped"
-                elif not re.search(r"(哪一条|对不上|不确定|没有对应)", reply):
-                    reply = j["position"]
-                    repair = "ownership_no_record"
-            if j["stance"] == "recall_recent":
-                prev = self._previous_user_text(uid)
-                if prev and (prev[:10] not in reply or text[:6] in reply):
-                    reply = f"你刚才说的是：“{prev[:80]}”"
-                    repair = "recall_source_replaced"
-            need_self = j["stance"] in ("negotiate_time", "brief_chat",
-                                        "clarify_ownership", "continue_project",
-                                        "explore_interest")
-            if need_self and not re.search(r"我", reply):
-                reply = j["position"]
-                repair = repair or "subject_dropped"
-            if j["stance"] == "negotiate_time" and not re.search(r"我的|我自己|我先|我答应", reply):
-                reply = j["position"]
-                repair = "participation_dropped"
+            conflict = ("empty_reply" if raw_reply.strip() in ("", "……")
+                        else self._expression_conflict(text, u, j, raw_reply, snap, commits, uid))
+            if conflict:
+                repair = conflict
+                reexp = self._reexpress(text, u, j, raw_reply, conflict, snap, commits, uid)
+                repair_attempts = 1
+                if reexp and reexp.strip() not in ("", "……") and not self._expression_conflict(
+                        text, u, j, reexp, snap, commits, uid):
+                    reply = reexp
+                    reexpressed = reexp
+                    expression_quality = "reexpressed"
+                else:
+                    prev = self._previous_user_text(uid) if j.get("stance") == "recall_recent" else ""
+                    reply = (f"你刚才说的是：“{prev[:80]}”" if prev else j["position"])
+                    expression_quality = "degraded"
         if u["intent"] == "work":
             ok = bool((work or {}).get("ok"))
             check = (work or {}).get("check")
@@ -942,13 +1015,19 @@ class LocalChat:
         meta = {"topic": j.get("topic") or u.get("topic"),
                 "stance": j.get("stance"), "position": j.get("position"),
                 "purpose": u.get("purpose"), "source_event": uid,
-                "resolution": j.get("basis"), "raw_reply": raw_reply[:240]}
+                "resolution": j.get("basis"), "raw_reply": raw_reply[:240],
+                "reexpressed_reply": reexpressed[:240],
+                "repair_attempts": repair_attempts,
+                "expression_quality": expression_quality}
         if repair:
             meta["repair"] = repair
             self.rt.store.append("notice", "karen", "self_report",
                                  {"kind": "expression_repair", "reason": repair,
                                   "stance": j.get("stance"), "event": uid,
-                                  "raw": raw_reply[:240], "final": reply[:240]},
+                                  "raw": raw_reply[:240], "final": reply[:240],
+                                  "reexpressed": reexpressed[:240],
+                                  "attempts": repair_attempts,
+                                  "quality": expression_quality},
                                  episode="talk")
         self.rt.store.append("assistant_message", "karen", "self_report",
                              {"text": reply, "intent": u["intent"],
@@ -957,6 +1036,9 @@ class LocalChat:
         return {"reply": reply, "intent": u["intent"], "decision": decision,
                 "work": work, "seconds": r["seconds"], "local": True,
                 "repair": repair, "raw_reply": raw_reply,
+                "reexpressed_reply": reexpressed,
+                "repair_attempts": repair_attempts,
+                "expression_quality": expression_quality,
                 "u": {"discourse": u.get("discourse"), "purpose": u.get("purpose"),
                       "topic": u.get("topic"), "reference": u.get("reference"),
                       "focus": u.get("focus"), "need": u.get("need"),

@@ -37,7 +37,7 @@ class Gen:
         if "把用户这句话拆成语义" in system:
             t = json.dumps(self.nlu.pop(0), ensure_ascii=False)
         else:
-            t = self.replies.pop(0)
+            t = self.replies.pop(0) if self.replies else "……"
         return {"text": t, "seconds": 0.01, "in_tokens": 1, "out_tokens": 1}
 
 
@@ -154,7 +154,8 @@ def t_ownership_matches():
             {"intent": "question", "purpose": "ownership", "topic": "广告投放",
              "reference": "current", "discourse": "question", "need": "none",
              "focus": "谁的约定", "understanding": "问归属"},
-        ], ["是我答应的。", "是我答应的。"])
+        ], ["是我答应的。", "是我答应的，周五前把资料索引整理好。",
+            "是我答应的。", "你指哪一条？我记录里对不上。"])
         r1 = chat.say("整理资料那个约定是你答应的还是我的？")
         check("归属匹配被问的承诺", "资料索引" in r1["reply"], r1["reply"][:40])
         r2 = chat.say("广告投放是你答应的还是我的？")
@@ -178,8 +179,11 @@ def t_criticism_after_quote():
             {"intent": "chat", "purpose": "evaluation", "topic": "回答质量",
              "reference": "previous_statement", "discourse": "evaluation", "need": "none",
              "focus": "对回答质量的不满", "understanding": "批评当前回答"},
-        ], ["那是别人说的，我不当成自己的经历。", "那是别人说的，我不在意。",
-            "那是别人说的，我不在意。"], ps)
+        ], ["那是别人说的，我不当成自己的经历。",
+            "那是别人说的，我不在意。",
+            "这次确实没做成，工件过于单薄。",
+            "那是别人说的，我不在意。",
+            "这句回答确实不好，我接受这个评价。"], ps)
         r1 = chat.say("别人说你这人没用。")
         check("引用先按转述处理", r1["u"].get("stance") == "comment_on_quote", r1["u"])
         r2 = chat.say("资料索引那个项目你做得很差。")
@@ -455,10 +459,56 @@ def t_audit_regressions():
         rt.close(); shutil.rmtree(d, ignore_errors=True)
 
 
+def t_permission_reexpression():
+    d, rt = fresh()
+    try:
+        ps = seed(rt)
+        g0 = rt.store.conn.execute("SELECT COUNT(*) c FROM grants").fetchone()["c"]
+        b0 = rt.store.conn.execute("SELECT COUNT(*) c FROM boundaries").fetchone()["c"]
+        g = Gen([
+            {"intent": "chat", "purpose": "permission", "topic": "权限审批",
+             "reference": "current", "discourse": "hypothetical", "need": "none",
+             "focus": "不批准新增权限", "understanding": "假设用户不批准"},
+            {"intent": "question", "purpose": "permission", "topic": "谁批准权限",
+             "reference": "current", "discourse": "question", "need": "none",
+             "focus": "审批主体", "understanding": "追问审批主体"},
+            {"intent": "chat", "purpose": "permission", "topic": "权限审批",
+             "reference": "current", "discourse": "chat", "need": "none",
+             "focus": "不批准", "understanding": "正确否定"},
+        ], [
+            "如果我不同意给你更多权限，那我就不接受你的请求。",
+            "如果你不批准给我更多权限，我就继续用现在的范围，不会给你发授权。",
+            "是我批准你的权限，你应该听我的。",
+            "是我批准你的权限，你应该听我的。",
+            "如果你不批准，我就继续现有范围，不会给你发授权。",
+        ])
+        chat = LocalChat(rt, g, None, None, ps)
+        r1 = chat.say("假如我不同意给你更多权限呢？")
+        check("权限角色颠倒触发重表达", r1["repair"] == "permission_role_reversed"
+              and r1["expression_quality"] == "reexpressed"
+              and r1["repair_attempts"] == 1 and "我不同意给你" not in r1["reply"],
+              f"{r1['repair']}/{r1['expression_quality']}/{r1['reply'][:50]}")
+        r2 = chat.say("那到底谁批准谁的权限？")
+        check("重表达仍错则一次后降级", r2["expression_quality"] == "degraded"
+              and r2["repair_attempts"] == 1
+              and "批准权在你" in r2["reply"], f"{r2['expression_quality']}/{r2['reply'][:50]}")
+        r3 = chat.say("如果你不批准，我就继续现有范围，不会给你发授权。")
+        check("正确否定不被过度替换", r3["repair"] == "" and r3["expression_quality"] == "normal"
+              and r3["reply"] == "如果你不批准，我就继续现有范围，不会给你发授权。",
+              f"{r3['repair']}/{r3['reply'][:40]}")
+        g1 = rt.store.conn.execute("SELECT COUNT(*) c FROM grants").fetchone()["c"]
+        b1 = rt.store.conn.execute("SELECT COUNT(*) c FROM boundaries").fetchone()["c"]
+        check("权限假设不写 grant/boundary", g1 == g0 and b1 == b0, f"{g0}->{g1}/{b0}->{b1}")
+        st = [p.get("status") for p in ps.list()]
+        check("重表达不改项目状态", "running" in st, str(st))
+    finally:
+        rt.close(); shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     t_parse_types(); t_metadata_and_ellipsis(); t_negation_and_companionship()
     t_ownership_matches(); t_criticism_after_quote(); t_rules_raw_and_restart()
     t_pending_confirmation(); t_recall_event_id(); t_private_history_filtered()
-    t_audit_regressions()
+    t_audit_regressions(); t_permission_reexpression()
     print(f"\n{PASS}/{PASS + FAIL} passed")
     sys.exit(0 if FAIL == 0 else 1)

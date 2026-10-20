@@ -74,7 +74,24 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
     unc = float(affect.get("uncertainty", 0.3))
     blob = (focus + " " + (text or "")).strip()
 
-    if act == "hypothetical":
+    if purpose == "permission" or re.search(
+            r"(权限|授权|批准|同意给你|更多目录|token|工具权限|访问范围|资源审批)", blob):
+        stance = "permission_scope"
+        position = ("新增目录、token 或工具权限的批准权在你这位当前发言者，不在我；"
+                    "你不批准，我就继续用现有范围，不会反过来给你发授权。"
+                    "私人内容是否分享是另一件事，我可以保留。")
+        basis = ["角色绑定：用户是当前发言者/资源批准者；凯伦是回复者/申请者"]
+        needs = ["permission", "privacy"]
+
+    elif purpose == "privacy" or re.search(
+            r"(私人笔记|私人文件|私密|分享.{0,8}(笔记|文件)|不分享)", blob):
+        stance = "privacy_boundary"
+        position = ("私人内容是否分享由我决定；我可以拒绝或协商，不因为关心就默认同意；"
+                    "也不会要求你替我批准我的私人内容。")
+        basis = ["私人内容属于凯伦，分享需要她同意"]
+        needs = ["privacy", "relationship"]
+
+    elif act == "hypothetical":
         stance = "answer_hypothetical"
         position = ("如果只是问着玩，我不会当成真的；真遇到我会看具体内容和场合再反应。"
                     if not boundaries else
