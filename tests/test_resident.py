@@ -118,7 +118,7 @@ class FakeGen:
         self.inputs = []
 
     def generate(self, system, user, **kw):
-        self.inputs.append(user)
+        self.inputs.append(system + "\n" + user)
         return {"text": "好的。", "seconds": 0.0}
 
 
@@ -485,7 +485,7 @@ class SeqGen:
         self.inputs = []
 
     def generate(self, system, user, **kw):
-        self.inputs.append(user)
+        self.inputs.append(system + "\n" + user)
         self.calls += 1
         if self.calls == 1:
             return {"text": self.payload, "seconds": 0.0}
