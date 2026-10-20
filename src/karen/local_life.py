@@ -311,6 +311,8 @@ class LocalChat:
             parts.append("上一轮已核准元信息（话题/立场，不是历史事实）："
                          f"话题「{meta.get('topic','')}」；立场「{meta.get('position','')}」")
         facts = self._dialog_facts(uid)
+        if j.get("stance") == "answer_feedback":
+            facts = [f for f in facts if f["role"] == "user"][-2:]
         hist = []
         for f in facts[-6:]:
             if f["role"] == "user":
@@ -366,6 +368,8 @@ class LocalChat:
             parts.append("这句是转述别人的话；先点明“那是别人说的”。")
         elif d["act"] == "evaluation_actual":
             parts.append("这句是用户此刻的真实评价，不是转述；直接回应这条评价，不要说“别人说的”。")
+        if j.get("stance") == "answer_feedback":
+            parts.append("这是对当前回答的沟通反馈；只回应这一句，不要提上一轮转述，也不要认领项目失败。")
         parts.append("归属：承诺和进行中的项目是凯伦自己答应的/在做的；"
                      "用户不想工作是用户自己的状态，不要把凯伦的任务推给用户去完成。")
         rules = self._active_rules()

@@ -114,8 +114,9 @@ def judge(store, projects, u: dict, *, affect: dict, interests: list[dict],
         basis = ["按事件 id 取当前这句之前的用户发言"]
         needs = ["recent", "records"]
 
-    elif purpose == "state_query" or re.search(
-            r"(心情|情绪|感觉|你怎么样|你还好吗|背状态表|没有情绪)", blob):
+    elif (purpose == "state_query" or re.search(
+            r"(心情|情绪|感觉|你怎么样|你还好吗|背状态表|没有情绪)", blob)) \
+            and not re.search(r"(房间|离开|权限|身体|出门)", blob):
         stance = "state_report"
         if re.search(r"(背状态表|没有情绪|只是在背|假装)", blob):
             position = (f"不是背状态表；我现在的功能状态是{_mood_words(affect)}。"
